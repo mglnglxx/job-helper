@@ -1,0 +1,30 @@
+[project]
+name = "job-helper"
+version = "0.1.0"
+description = "Ayuda personal para buscar trabajo"
+requires-python = "==3.13.*"
+dependencies = ["playwright==1.65.2", "jupyter==1.1.1", "pydantic==2.14.4"]
+
+[dependency-groups]
+dev = ["import-linter==2.17", "pytest==9.2.0", "ruff==0.17.6"]
+
+[build-system]
+requires = ["uv_build==0.11.6"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.importlinter]
+root_package = "job_helper"
+
+[[tool.importlinter.contracts]]
+name = "Capas"
+type = "layers"
+layers = [
+    "job_helper.composition",
+    "job_helper.infrastructure",
+    "job_helper.application",
+    "job_helper.domain",
+    "job_helper.shared",
+]

@@ -1,0 +1,67 @@
+# Arquitectura
+
+Estas rutas son la única referencia válida para ubicar archivos.
+
+## Mapa de capas
+
+| Rol | Ruta o glob | Notas |
+| --- | --- | --- |
+| Presentación | `notebooks/*.ipynb` | El notebook de Jupyter. Obtiene los casos de uso de `composition.py` y solo usa tipos de `application/` y `shared/`. La carpeta todavía no existe: la crea la issue del notebook. |
+| Aplicación | `src/job_helper/application/` | Casos de uso, comandos, consultas, DTO de salida y puertos. |
+| Dominio | `src/job_helper/domain/` | Entidades, value objects, reglas de negocio y catálogo de errores de negocio. |
+| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP con Playwright y la lectura de LinkedIn. `ai/`: Ollama a través de LangChain y LangGraph, que no se importan fuera de esta carpeta. `storage/`: lectura y escritura de ficheros. |
+| Shared | `src/job_helper/shared/` | Piezas sin negocio que usan varias capas, como el tipo de error. |
+| Platform | — | Sin uso. Si hace falta, `src/job_helper/platform/`. |
+| Raíz de composición | `src/job_helper/composition.py` | Crea las implementaciones de `infrastructure/` y las inyecta en los casos de uso. |
+| Pruebas | `tests/` | Las pruebas de cada capa reproducen la estructura de `src/job_helper/` (R-TST-05). Las de la configuración del proyecto y la que importa el paquete y sus capas van en la raíz de `tests/`. |
+
+## Módulos
+
+- Cómo se reconoce un módulo: el proyecto tiene un solo módulo, el paquete `job_helper`, organizado por capa.
+- API pública: los casos de uso que construye `composition.py` y los tipos de `application/` que reciben y devuelven.
+
+## Framework
+
+| Ruta impuesta | Rol | Restricción |
+| --- | --- | --- |
+| `notebooks/*.ipynb` (Jupyter) | Presentación | Celdas delgadas: validan la forma de la entrada, invocan un caso de uso y muestran el resultado. Sin negocio ni acceso a datos (R-EST-08). |
+
+Playwright solo se importa en `infrastructure/browser/`, y LangChain y LangGraph solo en `infrastructure/ai/`.
+
+## Intensidad y organización
+
+- Intensidad:
+  - `job_helper`: completa. Tiene las cuatro capas, y la primera funcionalidad, elegir las 5 ofertas que mejor encajan con el perfil, es una regla de negocio.
+- Variante: invertida (R-GEN-03). La aplicación y el dominio definen los puertos y la infraestructura los implementa.
+- Organización: solo por capa, dentro de `src/job_helper/`.
+- Nombres de archivo: módulos en `snake_case` y clases en `PascalCase` (PEP 8).
+- Unidades por archivo: un caso de uso por archivo, con el nombre del caso de uso (R-EST-03).
+
+## Estilo de los casos de uso
+
+Funciones fábrica, en todos los módulos (R-PAR-08). La fábrica de un caso de uso recibe sus dependencias, los puertos que usa, como argumentos (R-PAR-05) y devuelve la función que lo ejecuta. Esa función recibe un único objeto de entrada inmutable y devuelve un DTO (R-APL-02, R-PAR-09). `composition.py` llama a cada fábrica con las implementaciones de `infrastructure/`.
+
+## Errores de dominio
+
+- Cómo se entregan: excepciones, la forma natural de Python (R-ERR-05).
+- Dónde vive el catálogo: el tipo de error, con `kind`, `code`, `message` y la causa, va en `src/job_helper/shared/` porque lo usan varias capas. Las etiquetas y razones de negocio del catálogo, y la fábrica que las consulta, van en `src/job_helper/domain/`, porque shared no lleva negocio (R-SHR-02).
+- `kind` además de VALIDATION, NOT_FOUND y CONFLICT: ninguno.
+- Qué se hace fuera del dominio: el notebook decide qué mostrar según `kind` y `code` (R-ERR-11) y no enseña detalles internos (R-ERR-12). Los logs no llevan secretos (R-ERR-16).
+
+## Verificación de fronteras
+
+- Herramienta: import-linter, en el grupo `dev` de `pyproject.toml` y configurada en `[tool.importlinter]`. `uv sync` la instala con el resto del grupo.
+- Comando: `uv run lint-imports`
+- Contrato: capas, de fuera hacia dentro: `job_helper.composition`, `job_helper.infrastructure`, `job_helper.application`, `job_helper.domain` y `job_helper.shared`. Cada una importa solo las que tiene debajo.
+
+**R-EST-06 (DEF)** El proyecto DEBERÍA verificar en integración continua las reglas R-GEN-04, R-DOM-01, R-PRE-04, R-SHR-01 y R-EST-02 con una herramienta automática de análisis de dependencias del ecosistema del proyecto, configurada con contratos de capas y de importaciones prohibidas sobre las rutas del mapa.
+
+## Excepciones y decisiones
+
+Cualquier salto de un INV o desviación de un DEBERÍA se registra aquí.
+
+| Fecha | Regla | Decisión | Motivo |
+| --- | --- | --- | --- |
+| 2026-12-01 | R-DOM-01 | Pydantic se usa en todas las capas para definir los modelos. | La issue #1 fija Pydantic para los modelos del proyecto. Es una librería de modelos y validación, sin entrada/salida. |
+| 2026-12-01 | R-EST-06 | Las importaciones del notebook se revisan a mano con la checklist (R-AGT-06). | import-linter analiza paquetes de Python y no lee ficheros `.ipynb`. |
+| 2026-12-01 | R-EST-06 | `uv run lint-imports` se ejecuta en local, junto con los tests. | El repositorio no tiene integración continua. |
