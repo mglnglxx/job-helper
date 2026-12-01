@@ -1,0 +1,6 @@
+.env
+
+# APM dependencies and generated agent files
+apm_modules/
+.claude/
+.mcp.json
