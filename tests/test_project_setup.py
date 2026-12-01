@@ -95,3 +95,8 @@ def test_import_linter_layers_contract():
     assert config["root_package"] == "job_helper"
     layers = [c for c in config["contracts"] if c["type"] == "layers"]
     assert [c["layers"] for c in layers] == [LAYERS]
+
+
+def test_agent_guides_are_not_ignored():
+    paths = ["AGENTS.md", "CLAUDE.md", "docs/CONSTITUTION.md", "apm.lock.yaml"]
+    assert git_ignored(*paths) == set()
