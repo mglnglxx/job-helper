@@ -99,6 +99,9 @@ class FakeMouse:
     async def wheel(self, dx, dy):
         self._page.events.append(("wheel", dx, dy))
 
+    async def click(self, x, y):
+        self._page.events.append(("mouse_click", x, y))
+
 
 class FakePage:
     def __init__(self, *, boxes=None, link=True, results_load=True, html=""):
@@ -138,6 +141,79 @@ class FakePage:
 
     async def wait_for_load_state(self, state, *, timeout):
         self.events.append(("load_state", state))
+
+    async def content(self):
+        return self.html
+
+    def __getattr__(self, name):
+        raise AssertionError(f"unexpected page access: {name}")
+
+
+class OfferLink:
+    def __init__(self, page, selector):
+        self._page = page
+        self.selector = selector
+
+    @property
+    def first(self):
+        return self
+
+    async def wait_for(self, *, state, timeout):
+        self._page.events.append(("link_wait", state))
+        if not self._page.link_visible:
+            raise PlaywrightTimeoutError("sin enlace")
+
+    async def scroll_into_view_if_needed(self):
+        self._page.events.append(("scroll_into_view",))
+
+    async def bounding_box(self):
+        return {"x": 10, "y": 20, "width": 100, "height": 40}
+
+
+class HeadingLocator:
+    def __init__(self, page, pattern):
+        self._page = page
+        self._pattern = pattern
+
+    @property
+    def first(self):
+        return self
+
+    async def wait_for(self, *, state, timeout):
+        self._page.events.append(("heading_wait", state))
+        assert self._pattern.search("About the job")
+        assert self._pattern.search("Acerca del empleo")
+        assert not self._pattern.search("Sobre la empresa About the job")
+        if not self._page.heading_visible:
+            raise PlaywrightTimeoutError("sin encabezado")
+
+
+class OfferPage:
+    def __init__(self, *, link_visible=True, url_matches=True, heading_visible=True):
+        self.link_visible = link_visible
+        self.url_matches = url_matches
+        self.heading_visible = heading_visible
+        self.events = []
+        self.selectors = []
+        self.mouse = FakeMouse(self)
+        self.html = ""
+
+    async def goto(self, url, **kwargs):
+        self.events.append(("goto", url))
+
+    def locator(self, selector):
+        self.selectors.append(selector)
+        return OfferLink(self, selector)
+
+    async def wait_for_url(self, predicate, *, timeout):
+        self.events.append(("wait_for_url",))
+        if not self.url_matches:
+            raise PlaywrightTimeoutError("la URL no cambia")
+        self.predicate = predicate
+
+    def get_by_text(self, pattern):
+        self.events.append(("by_text",))
+        return HeadingLocator(self, pattern)
 
     async def content(self):
         return self.html
@@ -274,6 +350,8 @@ def test_error_message_is_fixed_per_reason_and_has_no_text_or_url():
         "title_box_not_found",
         "location_box_not_found",
         "results_not_loaded",
+        "offer_link_not_found",
+        "offer_not_loaded",
     ):
         error = LinkedInSearchError(reason=reason)
         assert error.reason == reason
@@ -281,7 +359,7 @@ def test_error_message_is_fixed_per_reason_and_has_no_text_or_url():
         assert reason in error.message
         assert "http" not in error.message
         messages.add(error.message)
-    assert len(messages) == 3
+    assert len(messages) == 5
 
 
 def test_missing_box_error_does_not_carry_typed_text():
@@ -419,3 +497,114 @@ def test_read_signal_delegates_to_emergency_signal_reader(monkeypatch):
 
     assert run(search.read_signal()) is sentinel
     assert seen == [page]
+
+
+def selector_matches(selector, href):
+    for part in selector.split(", "):
+        match = re.fullmatch(r'a\[href(\*|\$)="(.*)"\]', part)
+        assert match
+        operator, value = match.groups()
+        if (operator == "*" and value in href) or (
+            operator == "$" and href.endswith(value)
+        ):
+            return True
+    return False
+
+
+def test_open_offer_clicks_the_card_link_without_goto():
+    page = OfferPage()
+    search, _ = build(page)
+
+    run(search.open_offer("1234"))
+
+    names = [e[0] for e in page.events]
+    assert "goto" not in names
+    assert names == [
+        "link_wait",
+        "scroll_into_view",
+        "mouse_click",
+        "wait_for_url",
+        "by_text",
+        "heading_wait",
+    ]
+    assert ("mouse_click", 60.0, 40.0) in page.events
+    assert ("link_wait", "visible") in page.events
+    assert ("heading_wait", "visible") in page.events
+
+
+def test_open_offer_waits_for_a_url_that_names_the_offer():
+    page = OfferPage()
+    search, _ = build(page)
+
+    run(search.open_offer("1234"))
+
+    assert page.predicate(
+        "https://www.linkedin.com/jobs/search-results/?currentJobId=1234&x=1"
+    )
+    assert page.predicate("https://www.linkedin.com/jobs/view/1234/")
+    assert page.predicate("https://www.linkedin.com/jobs/view/1234")
+    assert not page.predicate(
+        "https://www.linkedin.com/jobs/search-results/?currentJobId=12345"
+    )
+    assert not page.predicate("https://www.linkedin.com/jobs/view/12345/")
+    assert not page.predicate(
+        "https://www.linkedin.com/jobs/search-results/?currentJobId=999"
+    )
+
+
+def test_open_offer_matches_the_exact_id():
+    page = OfferPage()
+    search, _ = build(page)
+
+    run(search.open_offer("123"))
+
+    (selector,) = page.selectors
+    assert selector_matches(selector, "/jobs/view/123/?trackingId=a")
+    assert selector_matches(selector, "/jobs/view/123?refId=a")
+    assert selector_matches(selector, "/jobs/view/123#top")
+    assert selector_matches(selector, "https://www.linkedin.com/jobs/view/123")
+    assert not selector_matches(selector, "/jobs/view/1234/")
+    assert not selector_matches(selector, "/jobs/view/12/")
+    assert not selector_matches(selector, "/jobs/view/4123")
+
+
+def test_open_offer_errors_carry_reason_and_cause():
+    no_link = OfferPage(link_visible=False)
+    search, _ = build(no_link)
+    with pytest.raises(LinkedInSearchError) as info:
+        run(search.open_offer("1234"))
+    assert info.value.reason == "offer_link_not_found"
+    assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
+    assert not [e for e in no_link.events if e[0] in {"mouse_click", "goto"}]
+
+    for page in (OfferPage(url_matches=False), OfferPage(heading_visible=False)):
+        search, _ = build(page)
+        with pytest.raises(LinkedInSearchError) as info:
+            run(search.open_offer("1234"))
+        assert info.value.reason == "offer_not_loaded"
+        assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
+        assert "goto" not in [e[0] for e in page.events]
+
+
+def test_open_offer_errors_do_not_carry_id_or_url():
+    for page in (OfferPage(link_visible=False), OfferPage(url_matches=False)):
+        search, _ = build(page)
+        with pytest.raises(LinkedInSearchError) as info:
+            run(search.open_offer("98765"))
+        assert "98765" not in str(info.value)
+        assert "linkedin.com" not in str(info.value)
+
+
+def test_read_offer_detail_parses_page_content():
+    page = OfferPage()
+    page.html = (
+        "<section><h2>About the job</h2><p>Texto de prueba</p></section>"
+        "<section><h2>Meet the hiring team</h2><div><span>Eva Inventada</span></div>"
+        "</section>"
+    )
+    search, _ = build(page)
+
+    detail = run(search.read_offer_detail())
+
+    assert detail.description == "Texto de prueba"
+    assert detail.hiring_contact == "Eva Inventada"

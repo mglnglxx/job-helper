@@ -1,9 +1,12 @@
 import asyncio
+import dataclasses
 import random
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from job_helper.application import search_offers as search_offers_module
+from job_helper.application.ports import OfferDetail
 from job_helper.application.run_log import PageKind, RunResult
 from job_helper.application.search_offers import (
     RESULTS_SCROLL_STEPS,
@@ -12,11 +15,22 @@ from job_helper.application.search_offers import (
     make_search_offers,
 )
 from job_helper.application.start_run import StartRun, make_start_run
-from job_helper.domain.criteria import DailyLimits, Searches
+from job_helper.domain.criteria import (
+    CompanyTrust,
+    Criteria,
+    DailyLimits,
+    Exclusions,
+    Preferences,
+    Rubric,
+    Rules,
+    Scoring,
+    Searches,
+)
 from job_helper.domain.emergency_stop import EmergencySignal
 from job_helper.domain.human_typing import BACKSPACE
 from job_helper.domain.job_offer import JobOffer, Modality
 from job_helper.domain.volume_budget import VolumeBudget
+from job_helper.infrastructure.storage.run_log_file import RunLogFile
 from job_helper.shared.errors import DomainError
 
 T0 = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
@@ -24,6 +38,10 @@ TITLE_A = "ingeniero python"
 TITLE_B = "analista datos"
 CITY_X = "zaragoza"
 CITY_Y = "valencia"
+EXCLUDED_COMPANY = "Acme Outsourcing"
+EXCLUDED_KEYWORD = "guardias 24/7"
+CONTACT = "Marta Ejemplo Vega"
+READING_SECONDS = 7.5
 
 
 class FakeLockStore:
@@ -55,15 +73,59 @@ class SequenceClock:
         return value
 
 
-def offer(n):
+def offer(n, company="Empresa"):
     return JobOffer(
         linkedin_id=str(n),
         title=f"Titulo {n}",
-        company="Empresa",
+        company=company,
         modality=Modality.UNKNOWN,
         description="",
         url=f"https://www.linkedin.com/jobs/view/{n}",
         location=None,
+    )
+
+
+def make_criteria(searches):
+    return Criteria(
+        searches=searches,
+        daily_limits=DailyLimits(3, 30, 3),
+        scoring=Scoring(
+            fit_threshold=70,
+            rubric=Rubric(
+                stack_fit=30,
+                seniority=15,
+                modality_and_location=15,
+                salary=15,
+                company_trust=15,
+                company_size=10,
+            ),
+        ),
+        preferences=Preferences(
+            locations=("España",),
+            salary_min_eur_year=38000,
+            salary_desired_eur_year=48000,
+            modality=(Modality.REMOTE, Modality.HYBRID),
+            company_size=("51-200",),
+            company_trust=CompanyTrust(
+                requires_verified_page=True,
+                min_employees=20,
+                min_company_age_years=2,
+                accepts_staffing_agencies=False,
+                accepts_reposts=False,
+            ),
+        ),
+        exclusions=Exclusions(
+            title_keywords=(),
+            description_keywords=(EXCLUDED_KEYWORD,),
+            technologies=(),
+            required_languages=(),
+            seniority=(),
+            companies=(EXCLUDED_COMPANY,),
+            sectors=(),
+            contract_types=(),
+        ),
+        rules=Rules(missing_salary_does_not_penalize=True, trust_signals=()),
+        accepted_languages=("Español", "Inglés"),
     )
 
 
@@ -74,8 +136,10 @@ def typed(plan):
 class FakeSearchPage:
     """Anota cada llamada; `cards` da las tarjetas de cada lectura, por orden."""
 
-    def __init__(self, cards=(), signals=()):
+    def __init__(self, cards=(), signals=(), details=None):
         self.calls = []
+        self.opened = []
+        self.details = details or {}
         self.cards = list(cards)
         self.signals = list(signals)
         self.reads = 0
@@ -116,8 +180,16 @@ class FakeSearchPage:
         self.reads += 1
         return tuple(cards)
 
+    async def open_offer(self, linkedin_id):
+        self.calls.append("open_offer")
+        self.opened.append(linkedin_id)
 
-def build(page, limits=(3, 30, 3), searches=None, prior=None):
+    async def read_offer_detail(self):
+        self.calls.append("read_offer_detail")
+        return self.details.get(self.opened[-1], OfferDetail(""))
+
+
+def build(page, limits=(3, 30, 3), searches=None, prior=None, seen=frozenset()):
     store, writer = FakeLockStore(), FakeLogWriter()
     start_run = make_start_run(
         lock_store=store, log_writer=writer, clock=SequenceClock()
@@ -126,7 +198,8 @@ def build(page, limits=(3, 30, 3), searches=None, prior=None):
     run = start_run(StartRun(budget))
     search = make_search_offers(search_page=page, run=run, rng=random.Random(7))
     searches = searches or Searches((TITLE_A,), (CITY_X,), ())
-    return search, SearchOffers(searches, budget), run, store, writer
+    command = SearchOffers(make_criteria(searches), budget, seen)
+    return search, command, run, store, writer
 
 
 def execute(search, command, run):
@@ -162,8 +235,17 @@ def test_empty_results_continue_with_next_search():
     assert found.budget.searches == 2
 
 
-def test_one_search_follows_the_planned_steps_in_order():
-    page = FakeSearchPage(cards=[(offer(1),)])
+def test_offer_opening_follows_the_planned_steps_in_order(monkeypatch):
+    texts = []
+
+    def fixed_reading_time(text):
+        texts.append(text)
+        return READING_SECONDS
+
+    monkeypatch.setattr(search_offers_module, "reading_time", fixed_reading_time)
+    page = FakeSearchPage(
+        cards=[(offer(1),)], details={"1": OfferDetail("Descripcion uno")}
+    )
     search, command, run, _, _ = build(page)
 
     execute(search, command, run)
@@ -179,7 +261,13 @@ def test_one_search_follows_the_planned_steps_in_order():
         "pause",
         "scroll_results",
         "read_job_cards",
+        "open_offer",
+        "read_signal",
+        "read_offer_detail",
+        "pause",
     ]
+    assert texts == ["Descripcion uno"]
+    assert page.pauses[-1] == READING_SECONDS
     assert len(page.scroll_pauses) == RESULTS_SCROLL_STEPS - 1
     assert [(kind, typed(plan)) for kind, plan in page.plans] == [
         ("title", TITLE_A),
@@ -238,7 +326,7 @@ def test_signal_after_results_stops_without_pause_scroll_cards_or_next_search():
     assert [p.kind for p in log.pages] == [PageKind.OTHER, PageKind.SEARCH]
 
 
-def test_log_has_other_and_search_page_per_search_and_all_pauses():
+def test_log_has_other_search_and_offer_pages_and_all_pauses():
     cards = [(offer(1),), (offer(2),)]
     page = FakeSearchPage(cards=cards)
     searches = Searches((TITLE_A,), (CITY_X, CITY_Y), ())
@@ -251,11 +339,14 @@ def test_log_has_other_and_search_page_per_search_and_all_pauses():
     assert [p.kind for p in log.pages] == [
         PageKind.OTHER,
         PageKind.SEARCH,
+        PageKind.OFFER,
         PageKind.OTHER,
         PageKind.SEARCH,
+        PageKind.OFFER,
     ]
-    assert all(p.linkedin_id is None for p in log.pages)
+    assert [p.linkedin_id for p in log.pages] == [None, None, "1", None, None, "2"]
     assert log.counts.searches == 2
+    assert log.counts.offers_opened == 2
     assert found.budget.searches == 2
     typing_pauses = sum(k.pause for _, plan in page.plans for k in plan)
     expected = sum(page.pauses) + sum(page.scroll_pauses) + typing_pauses
@@ -274,9 +365,10 @@ def test_log_does_not_contain_searched_text_or_urls():
         assert needle not in text
 
 
-def test_at_most_three_searches_and_thirty_unique_offers():
-    cards = [tuple(offer(n) for n in range(i * 8, i * 8 + 15)) for i in range(6)]
-    page = FakeSearchPage(cards=cards)
+def test_at_most_thirty_offers_opened():
+    cards = [tuple(offer(n) for n in range(i * 15, i * 15 + 15)) for i in range(3)]
+    excluded = {"3": OfferDetail(EXCLUDED_KEYWORD), "17": OfferDetail(EXCLUDED_KEYWORD)}
+    page = FakeSearchPage(cards=cards, details=excluded)
     searches = Searches((TITLE_A, TITLE_B), (CITY_X, CITY_Y, "madrid"), ())
     search, command, run, _, writer = build(
         page, limits=(10, 100, 3), searches=searches
@@ -284,13 +376,14 @@ def test_at_most_three_searches_and_thirty_unique_offers():
 
     found = execute(search, command, run)
 
-    assert page.calls.count("submit_search") == 3
-    assert found.budget.searches == 3
-    ids = [o.linkedin_id for o in found.offers]
-    assert len(ids) == 30
-    assert len(set(ids)) == 30
-    assert ids == [str(n) for n in range(30)]
-    assert writer.logs[0].counts.searches == 3
+    assert page.opened == [str(n) for n in range(30)]
+    assert page.calls.count("submit_search") == 2
+    assert found.budget.searches == 2
+    assert found.budget.offers_opened == 30
+    assert len(found.offers) == 28
+    (log,) = writer.logs
+    assert [p.kind for p in log.pages].count(PageKind.OFFER) == 30
+    assert log.counts.offers_opened == 30
 
 
 def test_repeated_ids_between_searches_are_dropped():
@@ -316,13 +409,19 @@ def test_no_new_search_once_offer_limit_is_reached():
     assert found.budget.searches == 1
 
 
-def test_offers_are_trimmed_to_the_limit_within_a_page():
-    page = FakeSearchPage(cards=[tuple(offer(n) for n in range(10))])
-    search, command, run, _, _ = build(page, limits=(3, 4, 3))
+def test_openings_stop_at_the_remaining_budget():
+    cards = [tuple(offer(n) for n in range(10)), tuple(offer(n) for n in range(10, 20))]
+    page = FakeSearchPage(cards=cards)
+    prior = VolumeBudget(DailyLimits(3, 30, 3), offers_opened=25)
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, _ = build(page, searches=searches, prior=prior)
 
     found = execute(search, command, run)
 
-    assert [o.linkedin_id for o in found.offers] == ["0", "1", "2", "3"]
+    assert page.opened == ["0", "1", "2", "3", "4"]
+    assert [o.linkedin_id for o in found.offers] == ["0", "1", "2", "3", "4"]
+    assert page.calls.count("open_jobs_page") == 1
+    assert found.budget.offers_opened == 30
 
 
 @pytest.mark.parametrize("limits", [(0, 30, 3), (3, 0, 3), (-1, 30, 3), (3, -5, 3)])
@@ -349,7 +448,7 @@ def test_no_titles_open_no_page():
     assert page.calls == []
 
 
-def test_prior_budget_use_reduces_searches_and_offers():
+def test_prior_budget_use_reduces_searches_and_openings():
     cards = [tuple(offer(n) for n in range(10)) for _ in range(3)]
     page = FakeSearchPage(cards=cards)
     prior = VolumeBudget(DailyLimits(3, 30, 3), searches=2, offers_opened=25)
@@ -361,6 +460,169 @@ def test_prior_budget_use_reduces_searches_and_offers():
     assert page.calls.count("submit_search") == 1
     assert len(found.offers) == 5
     assert found.budget.searches == 3
+    assert found.budget.offers_opened == 30
+
+
+def test_card_excluded_before_opening_is_not_opened():
+    cards = [(offer(1, company=EXCLUDED_COMPANY), offer(2))]
+    page = FakeSearchPage(cards=cards)
+    search, command, run, _, writer = build(page)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["2"]
+    assert [o.linkedin_id for o in found.offers] == ["2"]
+    assert found.budget.offers_opened == 1
+    pages = writer.logs[0].pages
+    assert [p.linkedin_id for p in pages if p.kind is PageKind.OFFER] == ["2"]
+
+
+def test_search_with_all_cards_excluded_opens_no_offer_and_continues():
+    cards = [(offer(1, company=EXCLUDED_COMPANY),), (offer(2),)]
+    page = FakeSearchPage(cards=cards)
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, _ = build(page, searches=searches)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["2"]
+    assert found.budget.searches == 2
+    assert found.budget.offers_opened == 1
+
+
+def test_offer_excluded_by_description_is_dropped_and_counted():
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2))], details={"1": OfferDetail(EXCLUDED_KEYWORD)}
+    )
+    search, command, run, _, writer = build(page)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["1", "2"]
+    assert [o.linkedin_id for o in found.offers] == ["2"]
+    assert found.budget.offers_opened == 2
+    (log,) = writer.logs
+    assert log.counts.offers_opened == 2
+    assert [p.linkedin_id for p in log.pages if p.kind is PageKind.OFFER] == ["1", "2"]
+
+
+def test_seen_ids_are_not_opened():
+    page = FakeSearchPage(cards=[(offer(1), offer(2), offer(3))])
+    search, command, run, _, _ = build(page, seen=frozenset({"1", "3"}))
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["2"]
+    assert [o.linkedin_id for o in found.offers] == ["2"]
+    assert found.budget.offers_opened == 1
+
+
+def test_empty_seen_ids_leave_every_card_as_candidate():
+    page = FakeSearchPage(cards=[(offer(1), offer(2))])
+    search, command, run, _, _ = build(page, seen=frozenset())
+
+    execute(search, command, run)
+
+    assert page.opened == ["1", "2"]
+
+
+def test_each_id_is_opened_at_most_once():
+    cards = [(offer(1), offer(1)), (offer(1, company=EXCLUDED_COMPANY), offer(2))]
+    page = FakeSearchPage(cards=cards)
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, _ = build(page, searches=searches)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["1", "2"]
+    assert found.budget.offers_opened == 2
+
+
+def test_id_excluded_in_a_card_is_not_evaluated_again_in_another_search():
+    cards = [(offer(1, company=EXCLUDED_COMPANY),), (offer(1),)]
+    page = FakeSearchPage(cards=cards)
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, _ = build(page, searches=searches)
+
+    found = execute(search, command, run)
+
+    assert page.opened == []
+    assert found.offers == ()
+    assert found.budget.offers_opened == 0
+
+
+def test_found_offers_carry_detail_in_opening_order():
+    details = {
+        "1": OfferDetail("Descripcion uno", CONTACT),
+        "2": OfferDetail("Descripcion dos", None),
+    }
+    page = FakeSearchPage(cards=[(offer(1), offer(2))], details=details)
+    search, command, run, _, _ = build(page)
+
+    found = execute(search, command, run)
+
+    assert [o.linkedin_id for o in found.offers] == ["1", "2"]
+    assert [o.description for o in found.offers] == [
+        "Descripcion uno",
+        "Descripcion dos",
+    ]
+    assert [o.hiring_contact for o in found.offers] == [CONTACT, None]
+    assert found.offers[0].title == "Titulo 1"
+    assert found.budget.offers_opened == 2
+
+
+def test_signal_on_offer_stops_without_reading_or_opening_more():
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2))],
+        signals=[None, None, EmergencySignal.CAPTCHA],
+    )
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, store, writer = build(page, searches=searches)
+
+    with pytest.raises(DomainError) as raised:
+        execute(search, command, run)
+
+    assert raised.value.code == "run.emergency_stop.captcha"
+    assert page.opened == ["1"]
+    assert "read_offer_detail" not in page.calls
+    assert page.calls[-2:] == ["open_offer", "read_signal"]
+    (lock,) = store.locks
+    assert lock.signal is EmergencySignal.CAPTCHA
+    (log,) = writer.logs
+    assert log.result is RunResult.STOPPED
+    assert log.signal is EmergencySignal.CAPTCHA
+    assert [(p.kind, p.linkedin_id) for p in log.pages][-1] == (PageKind.OFFER, "1")
+
+
+def test_log_has_offer_pages_and_reading_pauses_without_contact(tmp_path):
+    details = {
+        "1": OfferDetail("Descripcion uno", CONTACT),
+        "2": OfferDetail("Descripcion dos", CONTACT),
+    }
+    page = FakeSearchPage(cards=[(offer(1), offer(2))], details=details)
+    search, command, run, _, writer = build(page)
+
+    execute(search, command, run)
+
+    (log,) = writer.logs
+    assert [p.linkedin_id for p in log.pages if p.kind is PageKind.OFFER] == ["1", "2"]
+    typing_pauses = sum(k.pause for _, plan in page.plans for k in plan)
+    expected = sum(page.pauses) + sum(page.scroll_pauses) + typing_pauses
+    assert log.paused_seconds == pytest.approx(expected)
+    assert len(page.pauses) == 4
+    RunLogFile(tmp_path).write(log)
+    (written,) = tmp_path.glob("*.json")
+    for text in (repr(log), written.read_text(encoding="utf-8")):
+        assert CONTACT not in text
+        assert "Marta" not in text
+
+
+def test_offer_detail_repr_hides_contact():
+    detail = OfferDetail("Descripcion", CONTACT)
+
+    assert CONTACT not in repr(detail)
+    assert detail.hiring_contact == CONTACT
+    assert dataclasses.replace(detail, description="otra").hiring_contact == CONTACT
 
 
 def test_technical_error_propagates_and_run_fails_without_lock():

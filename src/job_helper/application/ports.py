@@ -1,4 +1,5 @@
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -20,6 +21,12 @@ class RunLogWriter(Protocol):
     def write(self, log: RunLog) -> None: ...
 
 
+@dataclass(frozen=True, slots=True)
+class OfferDetail:
+    description: str
+    hiring_contact: str | None = field(default=None, repr=False)
+
+
 class JobSearchPage(Protocol):
     async def open_jobs_page(self) -> None: ...
 
@@ -36,3 +43,7 @@ class JobSearchPage(Protocol):
     async def scroll_results(self, pauses: Sequence[float]) -> None: ...
 
     async def read_job_cards(self) -> tuple[JobOffer, ...]: ...
+
+    async def open_offer(self, linkedin_id: str) -> None: ...
+
+    async def read_offer_detail(self) -> OfferDetail: ...
