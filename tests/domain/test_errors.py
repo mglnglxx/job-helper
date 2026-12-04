@@ -51,3 +51,16 @@ def test_factory_rejects_unknown_label_or_reason(label, reason):
     with pytest.raises(ValueError) as raised:
         fail(label, reason)
     assert not isinstance(raised.value, DomainError)
+
+
+@pytest.mark.parametrize(
+    "reason", ["locked", "captcha", "unusual_activity", "session_closed"]
+)
+def test_factory_builds_conflict_errors(reason):
+    error = domain_error("run.emergency_stop", reason)
+
+    assert error.kind is ErrorKind.CONFLICT
+    assert error.code == f"run.emergency_stop.{reason}"
+    assert error.entity == "run"
+    assert error.field == "emergency_stop"
+    assert "run.emergency_stop" in error.message
