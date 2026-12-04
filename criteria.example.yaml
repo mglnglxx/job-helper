@@ -8,11 +8,14 @@ searches:
   # Ubicaciones donde se buscan las ofertas.
   locations:
     - España
-  # Modalidad de la búsqueda: remote, hybrid u on_site.
-  modality: remote
+  # Modalidad de la búsqueda: remote, hybrid u on_site. Admite un valor suelto o una lista.
+  modality:
+    - remote
 
 # Límites diarios. Cada persona ajusta los números, pero los límites no se pueden quitar.
 daily_limits:
+  # Búsquedas que se lanzan como mucho al día.
+  max_searches: 3
   # Ofertas que se abren como mucho al día.
   max_offers_opened: 30
   # Perfiles que se visitan como mucho al día, entre los asociados a ofertas que encajan.
@@ -47,7 +50,7 @@ preferences:
   salary_min_eur_year: 38000
   # Salario deseado, en euros brutos al año.
   salary_desired_eur_year: 48000
-  # Modalidades aceptadas: remote, hybrid y on_site.
+  # Modalidades aceptadas: remote, hybrid y on_site. Admite un valor suelto o una lista.
   modality:
     - remote
     - hybrid
@@ -83,10 +86,8 @@ exclusions:
   technologies:
     - COBOL
     - SAP ABAP
-  # Idiomas que la oferta exige y la persona no habla.
-  required_languages:
-    - Alemán
-    - Neerlandés
+  # Se deja vacía: el filtro de idioma usa accepted_languages.
+  required_languages: []
   # Niveles de experiencia de LinkedIn que no encajan.
   seniority:
     - Prácticas
@@ -104,6 +105,11 @@ exclusions:
     - Media jornada
     - Temporal
     - Voluntario
+
+# Idiomas que la persona acepta. Se descarta una oferta que menciona en su título o su descripción un idioma que no está en esta lista.
+accepted_languages:
+  - Español
+  - Inglés
 
 # Reglas fijas que el modelo aplica al puntuar.
 rules:

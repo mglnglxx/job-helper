@@ -1,4 +1,6 @@
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -6,8 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
-BASE_DEPENDENCIES = {"playwright", "jupyter", "pydantic"}
-DEV_DEPENDENCIES = {"pytest", "ruff", "import-linter", "pyyaml"}
+BASE_DEPENDENCIES = {"playwright", "jupyter", "pydantic", "pyyaml"}
+DEV_DEPENDENCIES = {"pytest", "ruff", "import-linter"}
 LAYERS = [
     "job_helper.composition",
     "job_helper.infrastructure",
@@ -52,7 +54,10 @@ def test_requirements_are_pinned():
 def test_expected_dependencies_declared():
     assert PYPROJECT["project"]["name"] == "job-helper"
     assert names(PYPROJECT["project"]["dependencies"]) == BASE_DEPENDENCIES
-    assert DEV_DEPENDENCIES <= names(PYPROJECT["dependency-groups"]["dev"])
+    assert "pyyaml==6.0.4" in PYPROJECT["project"]["dependencies"]
+    dev = names(PYPROJECT["dependency-groups"]["dev"])
+    assert DEV_DEPENDENCIES <= dev
+    assert "pyyaml" not in dev
 
 
 def test_private_files_are_ignored():
@@ -102,6 +107,70 @@ def test_import_linter_layers_contract():
     assert config["root_package"] == "job_helper"
     layers = [c for c in config["contracts"] if c["type"] == "layers"]
     assert [c["layers"] for c in layers] == [LAYERS]
+
+
+def test_pyyaml_only_in_storage_contract():
+    config = PYPROJECT["tool"]["importlinter"]
+    assert config["include_external_packages"] is True
+    contracts = [
+        c for c in config["contracts"] if c["name"] == "Sin PyYAML fuera de storage"
+    ]
+    assert len(contracts) == 1
+    contract = contracts[0]
+    assert contract["type"] == "forbidden"
+    assert contract["forbidden_modules"] == ["yaml"]
+    assert contract["allow_indirect_imports"] is True
+
+
+def test_pyyaml_contract_allows_only_storage_submodules(tmp_path):
+    package = tmp_path / "src" / "job_helper"
+    shutil.copytree(
+        ROOT / "src" / "job_helper",
+        package,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    storage = package / "infrastructure" / "storage"
+    (storage / "nested").mkdir()
+    (storage / "nested" / "__init__.py").touch()
+    sources = {
+        storage / "__init__.py": "import yaml\n",
+        storage / "other_file.py": "import yaml\n",
+        storage / "nested" / "deep.py": "import yaml\n",
+        package / "infrastructure" / "settings_file.py": "import yaml\n",
+        package / "application" / "reader.py": "import yaml\n",
+        package / "composition.py": (
+            "from job_helper.infrastructure.storage.criteria_file import "
+            "load_criteria\n"
+        ),
+    }
+    for path, source in sources.items():
+        with path.open("a", encoding="utf-8") as file:
+            file.write(source)
+    shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+
+    result = subprocess.run(
+        [
+            Path(sys.executable).with_name("lint-imports"),
+            "--config",
+            "pyproject.toml",
+            "--no-cache",
+        ],
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Capas KEPT" in result.stdout
+    assert "Sin PyYAML fuera de storage BROKEN" in result.stdout
+    broken = set(re.findall(r"^-\s+(\S+) -> yaml\b", result.stdout, re.MULTILINE))
+    assert broken == {
+        "job_helper.infrastructure.storage",
+        "job_helper.infrastructure.settings_file",
+        "job_helper.application.reader",
+    }
 
 
 def test_agent_guides_are_not_ignored():
