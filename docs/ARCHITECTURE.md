@@ -9,7 +9,7 @@ Estas rutas son la única referencia válida para ubicar archivos.
 | Presentación | `notebooks/*.ipynb` | El notebook de Jupyter. Obtiene los casos de uso de `composition.py` y solo usa tipos de `application/` y `shared/`. La carpeta todavía no existe: llega con el notebook. |
 | Aplicación | `src/job_helper/application/` | Casos de uso, comandos, consultas, DTO de salida y puertos. |
 | Dominio | `src/job_helper/domain/` | Entidades, value objects, reglas de negocio y catálogo de errores de negocio. |
-| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP con Playwright y la lectura de LinkedIn. `ai/`: Ollama a través de LangChain y LangGraph, que no se importan fuera de esta carpeta. `storage/`: lectura y escritura de ficheros, como el cargador de `criteria.yaml` (`load_criteria`, en `criteria_file.py`). PyYAML solo se importa desde los submódulos de `storage/`, no desde su `__init__.py` ni desde fuera de la carpeta. |
+| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP con Playwright, la lectura de LinkedIn y la espera de las pausas que calcula el dominio (`wait`, en `pacing.py`). `ai/`: Ollama a través de LangChain y LangGraph, que no se importan fuera de esta carpeta. `storage/`: lectura y escritura de ficheros, como el cargador de `criteria.yaml` (`load_criteria`, en `criteria_file.py`). PyYAML solo se importa desde los submódulos de `storage/`, no desde su `__init__.py` ni desde fuera de la carpeta. |
 | Shared | `src/job_helper/shared/` | Piezas sin negocio que usan varias capas, como el tipo de error. |
 | Platform | — | Sin uso. Si hace falta, `src/job_helper/platform/`. |
 | Raíz de composición | `src/job_helper/composition.py` | Crea las implementaciones de `infrastructure/` y las inyecta en los casos de uso. |
@@ -67,6 +67,8 @@ Cualquier salto de un INV o desviación de un DEBERÍA se registra aquí.
 | Fecha | Regla | Decisión | Motivo |
 | --- | --- | --- | --- |
 | 2026-12-04 | R-INF-01 | `load_criteria` no implementa todavía ningún puerto. El primer caso de uso que lea los criterios define el puerto en `application/`, y `composition.py` le inyecta `load_criteria`. | Ninguna capa interior usa el cargador todavía. |
+| 2026-12-04 | R-PAR-01 | Las funciones de `human_pacing.py` usan el `random` global en vez de recibir el azar por parámetro o por puerto. Los tests fijan la semilla con `random.seed`. | Con el `random` global, `random.seed` basta para que las duraciones se repitan en los tests. |
+| 2026-12-04 | R-INF-01 | `wait`, en `infrastructure/browser/pacing.py`, no implementa todavía ningún puerto. El primer caso de uso que recorra LinkedIn define el puerto en `application/`, y `composition.py` le inyecta `wait`. | Ninguna capa interior usa la espera todavía. |
 | 2026-12-04 | R-DOM-01 | El dominio solo importa la biblioteca estándar, `job_helper.domain` y `job_helper.shared`. Pydantic define los modelos de las demás capas, no los del dominio. | Las reglas de negocio no dependen de librerías de terceros. La prueba de imports del dominio lo comprueba (ver «Verificación de fronteras»). |
 | 2026-12-01 | R-EST-06 | Las importaciones del notebook se revisan a mano con la checklist (R-AGT-06). | import-linter analiza paquetes de Python y no lee ficheros `.ipynb`. |
 | 2026-12-01 | R-EST-06 | `uv run lint-imports` se ejecuta en local, junto con los tests. | El repositorio no tiene integración continua. |
