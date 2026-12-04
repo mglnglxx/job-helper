@@ -4,11 +4,11 @@ Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de Lin
 
 El repositorio contiene el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. Cada capa tiene:
 
-- Dominio: la oferta y sus estados (vista, rechazada o solicitada), los criterios, el filtro de exclusión y la deduplicación por ID de LinkedIn, que descartan ofertas antes de puntuarlas, y la puntuación de cada oferta. También el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados, las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y los términos del stack que salen del perfil. Calcula además las pausas humanas (el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto) y el plan de escritura humana de un texto.
-- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, y `build_daily_shortlist` arma la lista diaria.
+- Dominio: la oferta y sus estados (vista, rechazada o solicitada), los criterios, el filtro de exclusión y la deduplicación por ID de LinkedIn, que descartan ofertas antes de puntuarlas, y la puntuación de cada oferta. También el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados, las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y los términos del stack que salen del perfil. Calcula además las pausas humanas (el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto) y el plan de escritura humana de un texto. Fija también el plazo de 30 días de las ofertas en la memoria semántica.
+- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria y `forget_old_offers` olvida las ofertas antiguas de la memoria semántica.
 - `infrastructure/browser/`: la sesión de Chrome por CDP, el modo «primer login», el adaptador que espera las pausas, la lectura de las señales de freno en una página, el adaptador que busca en LinkedIn y abre ofertas, el lector de las tarjetas de resultados y el lector del detalle de una oferta.
 - `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, el almacén del estado de las ofertas y los ficheros del bloqueo y de los logs.
-- `infrastructure/ai/`: reservada para el modelo local de Ollama a través de LangChain; sigue vacía.
+- `infrastructure/ai/`: la memoria semántica, con Mem0, Qdrant embebido y los modelos locales de Ollama.
 - `shared/`: el tipo de error, que usan el dominio y el cargador.
 
 Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -17,7 +17,7 @@ Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 - [uv](https://docs.astral.sh/uv/), que gestiona el entorno y las dependencias.
 - Python 3.13, fijado en `.python-version`.
-- [Ollama](https://ollama.com) instalado en el Mac, fuera de Docker, en `http://localhost:11434` y con el modelo `qwen3:4b-instruct`.
+- [Ollama](https://ollama.com) instalado en el Mac, fuera de Docker, en `http://127.0.0.1:11434` y con los modelos `qwen3:4b-instruct` y `nomic-embed-text`, que usa la memoria semántica. job-helper no los descarga: `ollama pull qwen3:4b-instruct` y `ollama pull nomic-embed-text`.
 - Google Chrome, instalado en `/Applications/Google Chrome.app`. job-helper lo abre con un perfil propio, `.job-helper/chrome-profile`, nunca con tu perfil personal, y Playwright se conecta a él por CDP, así que no hace falta `playwright install`.
 
 ## Instalación
@@ -104,7 +104,7 @@ Si la caja del puesto o la de la ubicación no aparece, o los resultados no carg
 
 `build_daily_shortlist(session.page)`, de `job_helper.composition`, devuelve la lista diaria conectada a la página de la sesión de Chrome; la sesión la abres y la cierras tú, con `async with chrome_session()`. Recibe un `BuildDailyShortlist` (de `job_helper.application.build_daily_shortlist`) con los criterios (`criteria`) y devuelve, con `await`, un `DailyShortlist`. Su `offers` tiene como mucho 5 `ShortlistedOffer`, de mayor a menor total, cada uno con la oferta (`offer`) y su puntuación (`score`): las seis subpuntuaciones y el total.
 
-La lista diaria abre su propia ejecución con `start_run` y un presupuesto con los `daily_limits` de los criterios, así que respeta el bloqueo del freno y deja su log. Dentro de ella, en este orden, lee `profile.md`, lee los IDs de `data/offer-state.sqlite`, espera una vez el retardo inicial, que suma en `paused_seconds`, y busca con esos IDs como `seen_ids`: una oferta ya vista, rechazada o solicitada no se vuelve a abrir. Puntúa cada oferta que devuelve la búsqueda y la marca como vista, entre o no en la lista. Después descarta las de total menor que `scoring.fit_threshold` y se queda con las 5 de mayor total; entre totales iguales, en el orden en que se abrieron. Si la ejecución está bloqueada, una señal de freno la para o falla un paso, el error sale tal cual y no hay lista; si la búsqueda no termina, no se marca ninguna oferta.
+La lista diaria abre su propia ejecución con `start_run` y un presupuesto con los `daily_limits` de los criterios, así que respeta el bloqueo del freno y deja su log. Dentro de ella, en este orden, lee `profile.md` y lo guarda en la [memoria semántica](#memoria-semántica), lee los IDs de `data/offer-state.sqlite`, espera una vez el retardo inicial, que suma en `paused_seconds`, y busca con esos IDs como `seen_ids`: una oferta ya vista, rechazada o solicitada no se vuelve a abrir. Puntúa cada oferta que devuelve la búsqueda, la guarda en la memoria con su total y la fecha de hoy, en el orden en que se abrieron, y solo después las marca como vistas, entren o no en la lista. Después descarta las de total menor que `scoring.fit_threshold` y se queda con las 5 de mayor total; entre totales iguales, en el orden en que se abrieron. Si la ejecución está bloqueada, una señal de freno la para o falla un paso, el error sale tal cual y no hay lista; si la búsqueda no termina o la memoria falla, no se marca ninguna oferta y la ejecución termina como `failed`.
 
 La puntuación es determinista: no usa modelos ni azar, y las mismas entradas dan siempre el mismo resultado. Cada criterio de `scoring.rubric` da una subpuntuación entera de 0 a 100:
 
@@ -125,12 +125,42 @@ rm data/offer-state.sqlite
 
 La siguiente ejecución crea un almacén vacío y puede volver a abrir ofertas que ya viste.
 
+## Memoria semántica
+
+La lista diaria guarda el texto de tu perfil y cada oferta puntuada en una memoria semántica, para que las funcionalidades de IA siguientes busquen en ella. Del perfil guarda una sola copia, que cada ejecución sustituye. De cada oferta guarda el ID de LinkedIn, el título, la empresa, la URL, la descripción, el total y la fecha de guardado, nunca el nombre de contratación; si la oferta ya estaba, la sustituye. Los textos se guardan tal cual, sin que un modelo extraiga hechos de ellos.
+
+La memoria usa Mem0, fijado a la versión 2.2.1, con los modelos de Ollama en `http://127.0.0.1:11434` y Qdrant embebido en disco, sin servidor ni Docker. La telemetría de Mem0 está apagada y nada sale del ordenador. Todo vive en `data/`, que git ignora:
+
+- `data/mem0-qdrant`: los vectores y los textos.
+- `data/mem0_history.db`: el historial de cambios de Mem0.
+- `data/mem0`: la carpeta de trabajo de Mem0.
+
+Olvidar una oferta o sustituir el perfil borra el vector y sus filas del historial, así que el texto anterior no queda en ningún fichero de la memoria.
+
+Si la memoria falla, sale `SemanticMemoryError` con su motivo en `reason`: `invalid_config` si la configuración no es válida, `ollama_unavailable` si Ollama no responde, `model_not_found` si a Ollama le falta uno de los dos modelos y `memory_failed` ante cualquier otro fallo. Con `invalid_config` y `model_not_found`, `field` dice qué falla. El mensaje no lleva texto del perfil, de ofertas ni el nombre de contratación.
+
+Una oferta se conserva 30 días desde que se guardó. job-helper no la olvida solo: lanza tú el olvido, que borra las guardadas hace más de 30 días, conserva el perfil y devuelve cuántas olvidó. No abre una ejecución ni toca LinkedIn:
+
+```python
+from job_helper.application.forget_old_offers import ForgetOldOffers
+from job_helper.composition import forget_old_offers
+
+forgotten = forget_old_offers()(ForgetOldOffers())
+forgotten.count
+```
+
+Para borrar la memoria entera, perfil incluido, borra sus tres rutas a mano cuando ningún proceso de job-helper la esté usando:
+
+```sh
+rm -rf data/mem0-qdrant data/mem0_history.db data/mem0
+```
+
 ## Comprobaciones
 
 - Tests: `uv run pytest`
 - Linter: `uv run ruff check`
 - Formato: `uv run ruff format --check` lo comprueba y `uv run ruff format` lo aplica.
-- Fronteras: `uv run lint-imports`, con los cuatro contratos de `[tool.importlinter]` de `pyproject.toml`, el de las capas, el que deja PyYAML solo en los submódulos de `infrastructure/storage/`, el que deja Playwright solo en los submódulos de `infrastructure/browser/` y el que deja LangGraph solo en los submódulos de `infrastructure/`, y una prueba de los imports del dominio que corre con `uv run pytest`. Los cuatro contratos y la prueba se explican en [Verificación de fronteras](docs/ARCHITECTURE.md#verificación-de-fronteras).
+- Fronteras: `uv run lint-imports`, con los cinco contratos de `[tool.importlinter]` de `pyproject.toml`, el de las capas, el que deja PyYAML solo en los submódulos de `infrastructure/storage/`, el que deja Playwright solo en los submódulos de `infrastructure/browser/`, el que deja LangGraph solo en los submódulos de `infrastructure/` y el que deja Mem0 y Ollama solo en los submódulos de `infrastructure/ai/`, y una prueba de los imports del dominio que corre con `uv run pytest`. Los cinco contratos y la prueba se explican en [Verificación de fronteras](docs/ARCHITECTURE.md#verificación-de-fronteras).
 - Lock al día con `pyproject.toml`: `uv lock --check`
 
 ## Licencia

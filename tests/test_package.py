@@ -9,6 +9,7 @@ MODULES = [
     "job_helper.infrastructure",
     "job_helper.infrastructure.browser",
     "job_helper.infrastructure.ai",
+    "job_helper.infrastructure.ai.mem0_memory",
     "job_helper.infrastructure.storage",
     "job_helper.shared",
     "job_helper.composition",

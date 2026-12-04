@@ -1,7 +1,14 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from job_helper.application.ports import Clock, OfferStateStore, ProfileSource, Wait
+from job_helper.application.ports import (
+    Clock,
+    OfferMemoryRecord,
+    OfferStateStore,
+    ProfileSource,
+    SemanticMemory,
+    Wait,
+)
 from job_helper.application.search_offers import FoundOffers, SearchOffers
 from job_helper.application.start_run import ActiveRun, StartRun
 from job_helper.domain.criteria import Criteria
@@ -38,6 +45,7 @@ def make_build_daily_shortlist(
     ],
     profile_source: ProfileSource,
     offer_state: OfferStateStore,
+    memory: SemanticMemory,
     clock: Clock,
     wait: Wait,
 ) -> Callable[[BuildDailyShortlist], Awaitable[DailyShortlist]]:
@@ -45,7 +53,9 @@ def make_build_daily_shortlist(
         criteria = command.criteria
         budget = VolumeBudget(criteria.daily_limits)
         with start_run(StartRun(budget)) as run:
-            terms = extract_stack_terms(profile_source.read_profile())
+            profile = profile_source.read_profile()
+            memory.save_profile(profile)
+            terms = extract_stack_terms(profile)
             known_ids = offer_state.load_known_ids()
             seconds = start_delay()
             wait(seconds)
@@ -56,6 +66,19 @@ def make_build_daily_shortlist(
                 ShortlistedOffer(offer, score_offer(offer, criteria, terms, today))
                 for offer in found.offers
             ]
+            for item in scored:
+                offer = item.offer
+                memory.save_offer(
+                    OfferMemoryRecord(
+                        linkedin_id=offer.linkedin_id,
+                        title=offer.title,
+                        company=offer.company,
+                        url=offer.url,
+                        description=offer.description,
+                        total_score=item.score.total,
+                        saved_on=today,
+                    )
+                )
             for offer in found.offers:
                 offer_state.mark_seen(offer.linkedin_id)
         fitting = [

@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Protocol
 
 from job_helper.application.run_log import RunLog
@@ -30,6 +30,25 @@ class OfferStateStore(Protocol):
     def mark_rejected(self, linkedin_id: str) -> None: ...
 
     def mark_applied(self, linkedin_id: str) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class OfferMemoryRecord:
+    linkedin_id: str
+    title: str
+    company: str
+    url: str
+    description: str
+    total_score: int
+    saved_on: date
+
+
+class SemanticMemory(Protocol):
+    def save_profile(self, profile: str) -> None: ...
+
+    def save_offer(self, record: OfferMemoryRecord) -> None: ...
+
+    def forget_offers_saved_before(self, cutoff: date) -> int: ...
 
 
 class RunLogWriter(Protocol):

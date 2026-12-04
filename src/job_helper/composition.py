@@ -1,6 +1,7 @@
 import random
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 
 from job_helper.application.build_daily_shortlist import (
@@ -8,12 +9,18 @@ from job_helper.application.build_daily_shortlist import (
     DailyShortlist,
     make_build_daily_shortlist,
 )
+from job_helper.application.forget_old_offers import (
+    ForgetOldOffers,
+    ForgottenOffers,
+    make_forget_old_offers,
+)
 from job_helper.application.search_offers import (
     FoundOffers,
     SearchOffers,
     make_search_offers,
 )
 from job_helper.application.start_run import ActiveRun, StartRun, make_start_run
+from job_helper.infrastructure.ai.mem0_memory import Mem0SemanticMemory, Mem0Settings
 from job_helper.infrastructure.browser.chrome_session import (
     ChromeSession,
     run_first_login,
@@ -35,6 +42,11 @@ EMERGENCY_LOCK_FILE = Path("data/emergency-stop.lock")
 RUN_LOG_DIR = Path("data/runs")
 PROFILE_FILE = Path("profile.md")
 OFFER_STATE_FILE = Path("data/offer-state.sqlite")
+OLLAMA_URL = "http://127.0.0.1:11434"
+CHAT_MODEL = "qwen3:4b-instruct"
+EMBEDDING_MODEL = "nomic-embed-text"
+EMBEDDING_DIMS = 768
+MEMORY_DATA_DIR = Path("data")
 
 
 def chrome_session() -> ChromeSession:
@@ -51,6 +63,19 @@ def first_login() -> None:
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+@cache
+def _semantic_memory() -> Mem0SemanticMemory:
+    return Mem0SemanticMemory(
+        Mem0Settings(
+            data_dir=MEMORY_DATA_DIR,
+            ollama_url=OLLAMA_URL,
+            chat_model=CHAT_MODEL,
+            embedding_model=EMBEDDING_MODEL,
+            embedding_dims=EMBEDDING_DIMS,
+        )
+    )
 
 
 def start_run(command: StartRun) -> ActiveRun:
@@ -79,6 +104,11 @@ def build_daily_shortlist(
         search_offers=lambda run: search_offers(page, run),
         profile_source=ProfileFile(PROFILE_FILE),
         offer_state=SqliteOfferStateStore(OFFER_STATE_FILE, clock=_utc_now),
+        memory=_semantic_memory(),
         clock=_utc_now,
         wait=wait,
     )
+
+
+def forget_old_offers() -> Callable[[ForgetOldOffers], ForgottenOffers]:
+    return make_forget_old_offers(memory=_semantic_memory(), clock=_utc_now)

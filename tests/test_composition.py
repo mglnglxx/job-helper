@@ -262,6 +262,8 @@ def test_build_daily_shortlist_uses_project_paths(
         return sentinel
 
     monkeypatch.setattr(composition, "make_build_daily_shortlist", fake_make)
+    memory = object()
+    monkeypatch.setattr(composition, "_semantic_memory", lambda: memory)
 
     result = composition.build_daily_shortlist(page)  # type: ignore[arg-type]
 
@@ -278,6 +280,7 @@ def test_build_daily_shortlist_uses_project_paths(
     assert state._path == Path("data/offer-state.sqlite")
     assert state._clock is composition._utc_now
     assert captured["clock"] is composition._utc_now
+    assert captured["memory"] is memory
 
     built: list[tuple[object, object]] = []
 
@@ -290,3 +293,49 @@ def test_build_daily_shortlist_uses_project_paths(
         search = captured["search_offers"](run)  # type: ignore[operator]
     assert callable(search)
     assert built == [(page, composition.wait)]
+
+
+def test_forget_old_offers_uses_shared_memory(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+    sentinel = object()
+
+    def fake_make(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(composition, "make_forget_old_offers", fake_make)
+    composition._semantic_memory.cache_clear()
+    created: list[composition.Mem0Settings] = []
+
+    class FakeMemory:
+        def __init__(self, settings: composition.Mem0Settings) -> None:
+            created.append(settings)
+
+    monkeypatch.setattr(composition, "Mem0SemanticMemory", FakeMemory)
+    try:
+        assert composition.forget_old_offers() is sentinel
+        forget_memory = captured["memory"]
+        assert captured["clock"] is composition._utc_now
+
+        monkeypatch.setattr(
+            composition,
+            "make_build_daily_shortlist",
+            lambda **kwargs: captured.update(kwargs) or sentinel,
+        )
+        composition.build_daily_shortlist(object())  # type: ignore[arg-type]
+        assert captured["memory"] is forget_memory
+    finally:
+        composition._semantic_memory.cache_clear()
+
+    assert len(created) == 1
+    assert created[0] == composition.Mem0Settings(
+        data_dir=Path("data"),
+        ollama_url="http://127.0.0.1:11434",
+        chat_model="qwen3:4b-instruct",
+        embedding_model="nomic-embed-text",
+        embedding_dims=768,
+    )
+    assert not (project / "data").exists()
+    assert not (project / ".mem0").exists()

@@ -35,19 +35,23 @@ Todo el código de job-helper cumple estas reglas, también el que todavía no e
 
 ## Datos personales
 
-- **Rol en el tratamiento:** responsable.
+- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil y la memoria semántica quedan en la excepción doméstica (RGPD 2.2.c); el nombre de contratación queda fuera y se trata con la base del interés legítimo (RGPD 6.1.f).
 - **Interesados:** la persona que usa la herramienta, los reclutadores cuyos perfiles visita y las personas que LinkedIn muestra en el equipo de contratación de las ofertas que abre. Sin menores de 14 años.
 - **Categorías especiales:** no.
 - **Estado de la DPIA:** no necesaria, por uso personal y volumen bajo: pocos perfiles al día.
 
 ### Equipo de contratación de las ofertas
 
-Al abrir una oferta, job-helper lee el nombre visible de la primera persona del equipo de contratación que LinkedIn muestra en ella. Ni su cargo, ni su perfil, ni su foto, ni las demás personas del equipo. El nombre sirve para saber quién contrata y decidir si la oferta interesa. Solo vive en memoria durante la ejecución y se pierde al terminar el proceso: no va al log, a ningún fichero ni a un modelo de IA. La base es el interés legítimo de la persona usuaria (RGPD 6.1.f): quien contrata publica su nombre en la propia oferta, en su papel profesional. Esta nota sustituye a informar una a una a esas personas (RGPD 14.5.b); si algún día job-helper usa el nombre para escribirles, hay que informarlas en la primera comunicación (RGPD 14.3.b).
+Al abrir una oferta, job-helper lee el nombre visible de la primera persona del equipo de contratación que LinkedIn muestra en ella. Ni su cargo, ni su perfil, ni su foto, ni las demás personas del equipo. El nombre sirve para saber quién contrata y decidir si la oferta interesa. Solo vive en memoria durante la ejecución y se pierde al terminar el proceso: no va al log, a los mensajes de error, a ningún fichero, a la memoria semántica ni a su historial, ni a un modelo de IA. La base es el interés legítimo de la persona usuaria (RGPD 6.1.f): quien contrata publica su nombre en la propia oferta, en su papel profesional. Esta nota sustituye a informar una a una a esas personas (RGPD 14.5.b); si algún día job-helper usa el nombre para escribirles, hay que informarlas en la primera comunicación (RGPD 14.3.b).
 
-### Estado de las ofertas y perfil
+### Estado de las ofertas, perfil y memoria semántica
 
 job-helper guarda en `data/offer-state.sqlite` el estado de cada oferta que devuelve la búsqueda: su ID de LinkedIn, su estado (vista, rechazada o solicitada) y la fecha en que se marcó. Nada más. Sirve para no volver a abrir una oferta ya vista, rechazada o solicitada. El fichero vive en `data/`, que git ignora, no sale del ordenador y se conserva hasta que la persona lo borra: job-helper no lo borra ni lo recorta.
 
-El texto de `profile.md` se lee del fichero local en cada ejecución, solo en memoria, para sacar los términos del stack y puntuar las ofertas. No se guarda en ningún sitio.
+El texto de `profile.md` se lee del fichero local en cada ejecución para sacar los términos del stack, puntuar las ofertas y guardarlo en la memoria semántica.
 
-Ese estado y ese perfil los trata la propia persona usuaria, en su ordenador y para su búsqueda de empleo, sin que nada salga de él: quedan en la excepción doméstica (RGPD 2.2.c) y no necesitan una base del RGPD 6. La excepción no cubre el nombre de contratación: sigue con la base del apartado anterior y no va al estado de las ofertas, al log ni a ningún fichero.
+La memoria semántica guarda el texto del perfil y cada oferta puntuada para que las funcionalidades de IA siguientes busquen en ella. De cada oferta guarda solo el ID de LinkedIn, el título, la empresa, la URL, la descripción, el total de la puntuación y la fecha de guardado. Los nombres de terceros que traiga una descripción son datos incidentales. Vive en `data/mem0-qdrant`, `data/mem0_history.db` y `data/mem0`, dentro de `data/`, y usa Ollama en el propio ordenador y Qdrant embebido en un fichero, con la telemetría de Mem0 apagada: nada sale del ordenador ni se comparte con nadie.
+
+Cada ejecución sustituye la copia del perfil, que se conserva hasta la siguiente o hasta que la persona borra la memoria. Una oferta se conserva hasta que han pasado 30 días desde que se guardó y la persona lanza a mano el olvido con `forget_old_offers()`, que borra las guardadas antes de la fecha de corte. Olvidar una oferta o sustituir el perfil borra el vector y sus filas del historial de Mem0, sin bloqueo previo: el texto anterior no queda en ningún fichero de la memoria (LOPDGDD 32). La persona puede borrar la memoria entera a mano, como explica el README.
+
+Ese estado, ese perfil y esa memoria los trata la propia persona usuaria, en su ordenador y para su búsqueda de empleo, sin que nada salga de él: quedan en la excepción doméstica (RGPD 2.2.c) y no necesitan una base del RGPD 6. Para la memoria, la excepción vale mientras se cumplan estas condiciones: todo se guarda y se procesa en el ordenador de la persona, nadie más accede a ella, solo sirve a la búsqueda de empleo de quien usa la herramienta y el nombre de contratación no entra en ella. Si se rompe una, la memoria necesita la base del interés legítimo (RGPD 6.1.f). Las medidas de minimización, conservación, supresión y tratamiento local se mantienen aunque la excepción aplique. La excepción no cubre el nombre de contratación: sigue con la base del apartado anterior y no va al estado de las ofertas, a la memoria, al log ni a ningún fichero.

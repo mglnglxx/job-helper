@@ -13,7 +13,7 @@ from job_helper.application.build_daily_shortlist import (
     DailyShortlist,
     make_build_daily_shortlist,
 )
-from job_helper.application.ports import OfferDetail
+from job_helper.application.ports import OfferDetail, OfferMemoryRecord
 from job_helper.application.run_log import RunResult
 from job_helper.application.search_offers import (
     FoundOffers,
@@ -89,6 +89,36 @@ class FakeProfile:
         if self.error:
             raise self.error
         return self.text
+
+
+class FakeMemory:
+    """Memoria doble: anota sus llamadas y falla en la llamada número fail_on."""
+
+    def __init__(self, calls, fail_on=None, error=None):
+        self.calls = calls
+        self.fail_on = fail_on
+        self.error = error or RuntimeError("memoria caida")
+        self.profiles = []
+        self.records = []
+        self.count = 0
+
+    def _tick(self):
+        self.count += 1
+        if self.count == self.fail_on:
+            raise self.error
+
+    def save_profile(self, profile):
+        self.calls.append("save_profile")
+        self._tick()
+        self.profiles.append(profile)
+
+    def save_offer(self, record):
+        self.calls.append("save_offer")
+        self._tick()
+        self.records.append(record)
+
+    def forget_offers_saved_before(self, cutoff):
+        raise AssertionError("no se olvida")
 
 
 class FakeState:
@@ -201,7 +231,10 @@ class FakeSearch:
 
 
 class Harness:
-    def __init__(self, *, offers=(), known=(), search_error=None, locked=False, **kw):
+    def __init__(
+        self, *, offers=(), known=(), search_error=None, locked=False, memory=None, **kw
+    ):
+        memory = memory or {}
         self.calls = []
         self.lock_store = FakeLockStore(locked)
         self.writer = FakeLogWriter()
@@ -216,6 +249,7 @@ class Harness:
         self.profile = FakeProfile(self.calls, **kw.pop("profile", {}))
         self.state = FakeState(self.calls, known, **kw)
         self.search = FakeSearch(self.calls, offers, search_error)
+        self.memory = FakeMemory(self.calls, **memory)
         self.waits = []
 
         def wait(seconds):
@@ -227,6 +261,7 @@ class Harness:
             search_offers=self.search,
             profile_source=self.profile,
             offer_state=self.state,
+            memory=self.memory,
             clock=SequenceClock(),
             wait=wait,
         )
@@ -403,6 +438,7 @@ def with_real_search(page, state, lock_store=None, writer=None, start_run=None):
         search_offers=real_search(page),
         profile_source=FakeProfile([]),
         offer_state=state,
+        memory=FakeMemory([]),
         clock=SequenceClock(),
         wait=lambda seconds: None,
     )
@@ -428,9 +464,11 @@ def test_steps_order_and_single_start_delay():
     assert harness.calls == [
         "start_run",
         "read_profile",
+        "save_profile",
         "load_known_ids",
         "wait",
         "search",
+        "save_offer",
         "mark_seen",
     ]
     assert harness.waits == [DELAY]
@@ -534,3 +572,119 @@ def test_hiring_contact_not_written(tmp_path: Path):
         if path.is_file():
             assert CONTACT.encode() not in path.read_bytes()
             assert b"Marta" not in path.read_bytes()
+
+
+def test_steps_order_saves_profile_and_offers_before_marking_seen():
+    harness = Harness(offers=[offer(1, 6), offer(2, 0), offer(3, 4)])
+
+    harness.run()
+
+    assert harness.calls == [
+        "start_run",
+        "read_profile",
+        "save_profile",
+        "load_known_ids",
+        "wait",
+        "search",
+        "save_offer",
+        "save_offer",
+        "save_offer",
+        "mark_seen",
+        "mark_seen",
+        "mark_seen",
+    ]
+    assert harness.memory.profiles == [PROFILE]
+    assert [r.linkedin_id for r in harness.memory.records] == ["1", "2", "3"]
+
+
+def test_memory_records_carry_total_and_today():
+    harness = Harness(offers=[offer(1, 6), offer(2, 0), offer(3, 4)])
+    criteria = make_criteria()
+    terms = extract_stack_terms(PROFILE)
+
+    harness.run(criteria)
+
+    for found, record in zip(harness.search.offers, harness.memory.records):
+        assert record == OfferMemoryRecord(
+            linkedin_id=found.linkedin_id,
+            title=found.title,
+            company=found.company,
+            url=found.url,
+            description=found.description,
+            total_score=score_offer(found, criteria, terms, T0.date()).total,
+            saved_on=T0.date(),
+        )
+    totals = [r.total_score for r in harness.memory.records]
+    assert min(totals) < criteria.scoring.fit_threshold <= max(totals)
+
+
+def test_no_offers_saves_profile_only_and_marks_nothing():
+    harness = Harness(offers=[])
+
+    harness.run()
+
+    assert harness.calls == [
+        "start_run",
+        "read_profile",
+        "save_profile",
+        "load_known_ids",
+        "wait",
+        "search",
+    ]
+    assert harness.memory.profiles == [PROFILE]
+    assert harness.memory.records == []
+    assert harness.state.seen == []
+
+
+def test_memory_failure_on_profile_skips_search_and_marks_nothing():
+    boom = RuntimeError("perfil no guardado")
+    harness = Harness(offers=[offer(1, 6)], memory={"fail_on": 1, "error": boom})
+
+    with pytest.raises(RuntimeError) as info:
+        harness.run()
+
+    assert info.value is boom
+    assert harness.calls == ["start_run", "read_profile", "save_profile"]
+    assert "search" not in harness.calls
+    assert harness.state.seen == []
+    (log,) = harness.writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.error
+
+
+def test_memory_failure_on_second_offer_marks_nothing_seen():
+    boom = RuntimeError("oferta no guardada")
+    harness = Harness(
+        offers=[offer(1, 6), offer(2, 4), offer(3, 2)],
+        memory={"fail_on": 3, "error": boom},
+    )
+
+    with pytest.raises(RuntimeError) as info:
+        harness.run()
+
+    assert info.value is boom
+    assert harness.calls.count("save_offer") == 2
+    assert "mark_seen" not in harness.calls
+    assert harness.state.seen == []
+    (log,) = harness.writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.error
+
+
+def test_hiring_contact_not_sent_to_memory():
+    offers = [offer(1, 6, contact=CONTACT), offer(2, 0, contact=CONTACT)]
+    harness = Harness(offers=offers)
+
+    harness.run()
+
+    assert len(harness.memory.records) == 2
+    assert "hiring_contact" not in {
+        f.name for f in dataclasses.fields(OfferMemoryRecord)
+    }
+    for text in [*harness.memory.profiles, *map(repr, harness.memory.records)]:
+        assert CONTACT not in text
+        assert "Marta" not in text
+    for record in harness.memory.records:
+        assert CONTACT not in {
+            getattr(record, f.name) for f in dataclasses.fields(record)
+        }
