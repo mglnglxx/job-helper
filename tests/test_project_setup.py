@@ -14,6 +14,8 @@ BASE_DEPENDENCIES = {
     "pydantic",
     "pyyaml",
     "langgraph-checkpoint-sqlite",
+    "mem0ai",
+    "ollama",
 }
 DEV_DEPENDENCIES = {"pytest", "ruff", "import-linter"}
 LAYERS = [
@@ -62,6 +64,8 @@ def test_expected_dependencies_declared():
     assert names(PYPROJECT["project"]["dependencies"]) == BASE_DEPENDENCIES
     assert "pyyaml==6.0.4" in PYPROJECT["project"]["dependencies"]
     assert "langgraph-checkpoint-sqlite==3.1.3" in PYPROJECT["project"]["dependencies"]
+    assert "mem0ai==2.2.1" in PYPROJECT["project"]["dependencies"]
+    assert "ollama==0.6.5" in PYPROJECT["project"]["dependencies"]
     dev = names(PYPROJECT["dependency-groups"]["dev"])
     assert DEV_DEPENDENCIES <= dev
     assert "pyyaml" not in dev
@@ -322,3 +326,77 @@ def test_langgraph_contract_allows_only_infrastructure_submodules(tmp_path):
 def test_agent_guides_are_not_ignored():
     paths = ["AGENTS.md", "CLAUDE.md", "docs/CONSTITUTION.md", "apm.lock.yaml"]
     assert git_ignored(*paths) == set()
+
+
+def test_mem0_and_ollama_only_in_ai_contract():
+    config = PYPROJECT["tool"]["importlinter"]
+    contracts = [
+        c for c in config["contracts"] if c["name"] == "Sin Mem0 ni Ollama fuera de ai"
+    ]
+    assert len(contracts) == 1
+    contract = contracts[0]
+    assert contract["type"] == "forbidden"
+    assert contract["source_modules"] == ["job_helper"]
+    assert contract["forbidden_modules"] == ["mem0", "ollama"]
+    assert contract["ignore_imports"] == [
+        "job_helper.infrastructure.ai.** -> mem0",
+        "job_helper.infrastructure.ai.** -> ollama",
+    ]
+    assert contract["allow_indirect_imports"] is True
+
+
+def test_mem0_contract_allows_only_ai_submodules(tmp_path):
+    package = tmp_path / "src" / "job_helper"
+    shutil.copytree(
+        ROOT / "src" / "job_helper",
+        package,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    ai = package / "infrastructure" / "ai"
+    (ai / "nested").mkdir()
+    (ai / "nested" / "__init__.py").touch()
+    sources = {
+        ai / "allowed.py": "import mem0\nimport ollama\n",
+        ai / "nested" / "deep.py": "import mem0\n",
+        ai / "__init__.py": "import mem0\n",
+        package / "infrastructure" / "browser" / "reader.py": "import ollama\n",
+        package / "domain" / "reader.py": "import mem0\n",
+        package / "application" / "reader.py": "import ollama\n",
+        package / "composition.py": "import mem0\n",
+    }
+    for path, source in sources.items():
+        with path.open("a", encoding="utf-8") as file:
+            file.write(source)
+    shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+
+    result = subprocess.run(
+        [
+            Path(sys.executable).with_name("lint-imports"),
+            "--config",
+            "pyproject.toml",
+            "--no-cache",
+        ],
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Sin Mem0 ni Ollama fuera de ai BROKEN" in result.stdout
+    broken = set(
+        re.findall(r"^-\s+(\S+) -> (?:mem0|ollama)\b", result.stdout, re.MULTILINE)
+    )
+    assert broken == {
+        "job_helper.infrastructure.ai",
+        "job_helper.infrastructure.browser.reader",
+        "job_helper.domain.reader",
+        "job_helper.application.reader",
+        "job_helper.composition",
+    }
+
+
+def test_memory_files_are_ignored():
+    paths = ["data/mem0-qdrant/x", "data/mem0_history.db", "data/mem0/config.json"]
+    assert git_ignored(*paths) == set(paths)
