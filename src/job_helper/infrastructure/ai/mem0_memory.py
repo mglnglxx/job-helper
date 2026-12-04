@@ -146,6 +146,9 @@ class Mem0SemanticMemory:
         self._list_models = list_models
         self._memory: Any = None
 
+    def connect(self) -> None:
+        self._client()
+
     def save_profile(self, profile: str) -> None:
         client = self._client()
         with self._memory_failures():

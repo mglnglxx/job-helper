@@ -686,3 +686,43 @@ def test_list_ollama_models_reads_names(monkeypatch):
 
     assert _list_ollama_models(URL) == ("a:1", "b")
     assert seen["host"] == URL
+
+
+def test_connect_creates_client_once(memory, factory_calls):
+    assert factory_calls == []
+
+    memory.connect()
+    memory.connect()
+    memory.save_profile("perfil")
+
+    assert len(factory_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("models", "reason", "field"),
+    [
+        (("llama3.1:8b",), "model_not_found", "embedding_model"),
+        (("nomic-embed-text:latest",), "model_not_found", "chat_model"),
+        (None, "ollama_unavailable", None),
+    ],
+)
+def test_connect_reports_ollama_and_models(
+    tmp_path, fake, factory_calls, models, reason, field
+):
+    def list_models(url):
+        if models is None:
+            raise ConnectionError("down")
+        return models
+
+    memory = Mem0SemanticMemory(
+        settings_for(tmp_path / "data"),
+        client_factory=lambda config: factory_calls.append(config) or fake,
+        list_models=list_models,
+    )
+
+    with pytest.raises(SemanticMemoryError) as raised:
+        memory.connect()
+
+    assert raised.value.reason == reason
+    assert raised.value.field == field
+    assert factory_calls == []

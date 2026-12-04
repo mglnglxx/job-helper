@@ -1,11 +1,11 @@
 # job-helper
 
-Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de LinkedIn que mejor encajan con tu perfil: las busca con Playwright conectado a tu Chrome por CDP y las puntúa con una función determinista, con los pesos de tu `criteria.yaml`. La interfaz será un notebook de Jupyter. No usa APIs de pago.
+Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de LinkedIn que mejor encajan con tu perfil: las busca con Playwright conectado a tu Chrome por CDP y las puntúa con una función determinista, con los pesos de tu `criteria.yaml`. La interfaz es un [notebook de Jupyter](#notebook). No usa APIs de pago.
 
 El repositorio contiene el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. Cada capa tiene:
 
 - Dominio: la oferta y sus estados (vista, rechazada o solicitada), los criterios, el filtro de exclusión y la deduplicación por ID de LinkedIn, que descartan ofertas antes de puntuarlas, y la puntuación de cada oferta. También el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados, las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y los términos del stack que salen del perfil. Calcula además las pausas humanas (el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto) y el plan de escritura humana de un texto. Fija también el plazo de 30 días de las ofertas en la memoria semántica.
-- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria y `forget_old_offers` olvida las ofertas antiguas de la memoria semántica.
+- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria, `mark_offer` marca una oferta como vista, rechazada o solicitada y `forget_old_offers` olvida las ofertas antiguas de la memoria semántica.
 - `infrastructure/browser/`: la sesión de Chrome por CDP, el modo «primer login», el adaptador que espera las pausas, la lectura de las señales de freno en una página, el adaptador que busca en LinkedIn y abre ofertas, el lector de las tarjetas de resultados y el lector del detalle de una oferta.
 - `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, el almacén del estado de las ofertas y los ficheros del bloqueo y de los logs.
 - `infrastructure/ai/`: la memoria semántica, con Mem0, Qdrant embebido y los modelos locales de Ollama.
@@ -155,12 +155,43 @@ Para borrar la memoria entera, perfil incluido, borra sus tres rutas a mano cuan
 rm -rf data/mem0-qdrant data/mem0_history.db data/mem0
 ```
 
+## Notebook
+
+La lista diaria se usa desde el notebook `notebooks/daily_shortlist.ipynb`. Antes de abrirlo, haz el [primer login](#sesión-de-linkedin), arranca Ollama con sus dos modelos y deja `profile.md` y `criteria.yaml` en la raíz del repositorio. Ábrelo desde la raíz:
+
+```sh
+uv run jupyter lab notebooks/daily_shortlist.ipynb
+```
+
+Las celdas de código van en este orden:
+
+1. Imports: solo de `job_helper.composition`.
+2. Comprobación de requisitos: lleva el directorio de trabajo a la raíz del repositorio y dice si falta `profile.md`, `criteria.yaml`, Ollama o alguno de los dos modelos. Lánzala antes que las demás, porque las rutas de datos son relativas a esa raíz.
+3. Lista diaria: abre Chrome con la sesión de LinkedIn, ejecuta la [lista diaria](#lista-diaria) y la muestra.
+4. Marcar como rechazada: escribe el ID de LinkedIn de la oferta en `linkedin_id` y lanza la celda.
+5. Marcar como solicitada: igual, con el estado solicitada.
+6. Olvidar las ofertas antiguas de la [memoria semántica](#memoria-semántica): dice cuántas olvidó.
+
+Las celdas de marcar traen `linkedin_id = ""` y devuelven el error de ID no válido (`invalid_offer_id`) hasta que escribes un ID. Lanza las celdas a mano, una a una: cada lista diaria empieza cuando ejecutas su celda.
+
+Cada oferta de la lista muestra su posición, el título, la empresa, la ubicación si la hay, la URL, las seis subpuntuaciones con su nombre, el total y, si las hay, sus señales: `verified_page`, `employee_count` como rango mín-máx, `company_age` con el año de fundación, `staffing_agency_or_consultancy` y `repost`. Sin ofertas por encima del umbral, la celda lo dice.
+
+Cuando algo falla, el error sustituye a la salida de la celda: el estado de los requisitos, la lista, la confirmación del marcado o el número de ofertas olvidadas. Los errores propios de job-helper salen con su código o su motivo y su mensaje; un error técnico sale con un texto genérico, sin la causa.
+
+Las salidas de las celdas llevan tus ofertas y sus IDs. Límpialas antes de un commit, desde JupyterLab con «Edit > Clear Outputs of All Cells» y guardando, o desde la raíz:
+
+```sh
+uv run jupyter nbconvert --clear-output --inplace notebooks/daily_shortlist.ipynb
+```
+
+`uv run pytest` falla si el notebook se guarda con salidas.
+
 ## Comprobaciones
 
 - Tests: `uv run pytest`
 - Linter: `uv run ruff check`
 - Formato: `uv run ruff format --check` lo comprueba y `uv run ruff format` lo aplica.
-- Fronteras: `uv run lint-imports`, con los cinco contratos de `[tool.importlinter]` de `pyproject.toml`, el de las capas, el que deja PyYAML solo en los submódulos de `infrastructure/storage/`, el que deja Playwright solo en los submódulos de `infrastructure/browser/`, el que deja LangGraph solo en los submódulos de `infrastructure/` y el que deja Mem0 y Ollama solo en los submódulos de `infrastructure/ai/`, y una prueba de los imports del dominio que corre con `uv run pytest`. Los cinco contratos y la prueba se explican en [Verificación de fronteras](docs/ARCHITECTURE.md#verificación-de-fronteras).
+- Fronteras: `uv run lint-imports`, con los cinco contratos de `[tool.importlinter]` de `pyproject.toml`, el de las capas, el que deja PyYAML solo en los submódulos de `infrastructure/storage/`, el que deja Playwright solo en los submódulos de `infrastructure/browser/`, el que deja LangGraph solo en los submódulos de `infrastructure/` y el que deja Mem0 y Ollama solo en los submódulos de `infrastructure/ai/`, y dos pruebas que corren con `uv run pytest`: la de los imports del dominio y la del notebook, que solo puede importar `job_helper.composition` del paquete. Los cinco contratos y las pruebas se explican en [Verificación de fronteras](docs/ARCHITECTURE.md#verificación-de-fronteras).
 - Lock al día con `pyproject.toml`: `uv lock --check`
 
 ## Licencia

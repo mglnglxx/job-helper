@@ -6,7 +6,7 @@ Estas rutas son la referencia para ubicar ficheros.
 
 | Capa | Ruta | Qué va |
 | --- | --- | --- |
-| Presentación | `notebooks/*.ipynb` | Celdas delgadas: validan la forma, piden el caso de uso a `composition.py` y muestran el resultado. La carpeta llega con el notebook. |
+| Presentación | `notebooks/*.ipynb` | Celdas delgadas: validan la forma, piden el caso de uso a `composition.py` y muestran el resultado. |
 | Aplicación | `src/job_helper/application/` | Un caso de uso por fichero, con su comando y sus DTO de salida. Los puertos, en `ports.py`; los DTO que los cruzan, ahí o en un fichero propio como `run_log.py`. |
 | Dominio | `src/job_helper/domain/` | Reglas de negocio, value objects y el catálogo de errores de negocio (`errors.py`). |
 | Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP y LinkedIn con Playwright. `storage/`: ficheros de la persona, logs, bloqueo y estado de ofertas en SQLite. `ai/`: memoria semántica con Mem0, Qdrant embebido y Ollama. Cada adaptador implementa un puerto de `application/`, salvo las excepciones de abajo. |
@@ -20,7 +20,7 @@ Estas rutas son la referencia para ubicar ficheros.
 
 - De fuera hacia dentro: composición, infraestructura, aplicación, dominio y shared. Cada una importa solo las de debajo.
 - Dominio: solo la biblioteca estándar, `job_helper.domain` y `job_helper.shared` (R-DOM-01).
-- Presentación: solo `application/` y `shared/`; los casos de uso los toma de `composition.py`.
+- Presentación: del paquete, solo `job_helper.composition`.
 - Terceros: Playwright, solo en los submódulos de `infrastructure/browser/`; PyYAML, en los de `infrastructure/storage/`; LangGraph, en los de `infrastructure/`; Mem0 y Ollama, en los de `infrastructure/ai/`. Ninguno desde el `__init__.py` de su carpeta.
 
 ## Organización y convenciones
@@ -44,6 +44,7 @@ Estas rutas son la referencia para ubicar ficheros.
 - `Capas`: ordena `composition`, `infrastructure`, `application`, `domain` y `shared`; las dependencias van solo hacia dentro y sin ciclos.
 - `Sin PyYAML fuera de storage`, `Sin Playwright fuera de browser`, `Sin LangGraph fuera de infrastructure` y `Sin Mem0 ni Ollama fuera de ai`: prohíben importar `yaml`, `playwright`, `langgraph`, `mem0` u `ollama` fuera de los submódulos de su carpeta. Cada librería queda en el adaptador que la usa, y el dominio y la aplicación no dependen de ella. Solo miran importaciones directas: `allow_indirect_imports` deja que `composition.py` importe los adaptadores.
 - `tests/domain/test_domain_imports.py`, que corre con `uv run pytest`, cubre lo que los contratos no ven: falla si el dominio importa algo que no sea de la biblioteca estándar, `job_helper.domain` o `job_helper.shared`.
+- `tests/test_notebook.py` falla si el notebook importa del paquete algo más que `job_helper.composition`.
 
 ## Excepciones y decisiones
 
@@ -55,5 +56,5 @@ Estas rutas son la referencia para ubicar ficheros.
 | R-PAR-01 | `domain/human_pacing.py` usa el `random` global, también desde `search_offers` y `build_daily_shortlist`. `typing_plan` sí recibe el azar. | Los tests fijan la semilla con `random.seed`. |
 | R-APL-04 | `build_daily_shortlist` recibe `start_run` y `search_offers` inyectados y los llama. | Reutiliza la búsqueda con su presupuesto y sus frenos en vez de repetirla. |
 | R-APL-02 | `start_run` devuelve una `ActiveRun` con estado, usada con `with`, en vez de un DTO. | La ejecución se registra paso a paso mientras ocurre. |
-| R-EST-06 | Las importaciones del notebook se revisan a mano. | import-linter no lee `.ipynb`. |
-| R-EST-06 | `uv run lint-imports` corre en local. | El repositorio no tiene integración continua. |
+| R-EST-06 | `uv run lint-imports` corre en local y un test comprueba los imports del notebook. | No hay integración continua e import-linter no lee `.ipynb`. |
+| R-PRE-05 | `composition.py` lleva las funciones del notebook: comprueban los requisitos, lanzan la lista y convierten en texto la lista y los errores. | El notebook solo importa la composición; así tienen tests. |
