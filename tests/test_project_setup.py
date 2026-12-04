@@ -87,6 +87,11 @@ def test_generated_files_are_ignored():
     assert git_ignored(*paths) == set(paths)
 
 
+def test_session_folders_are_ignored():
+    paths = [".job-helper/", "data/"]
+    assert git_ignored(*paths) == set(paths)
+
+
 def test_env_example_keys():
     lines = (ROOT / ".env.example").read_text().splitlines()
     keys = [line for line in lines if line.strip() and not line.startswith("#")]
@@ -168,6 +173,73 @@ def test_pyyaml_contract_allows_only_storage_submodules(tmp_path):
     broken = set(re.findall(r"^-\s+(\S+) -> yaml\b", result.stdout, re.MULTILINE))
     assert broken == {
         "job_helper.infrastructure.storage",
+        "job_helper.infrastructure.settings_file",
+        "job_helper.application.reader",
+    }
+
+
+def test_playwright_only_in_browser_contract():
+    config = PYPROJECT["tool"]["importlinter"]
+    contracts = [
+        c for c in config["contracts"] if c["name"] == "Sin Playwright fuera de browser"
+    ]
+    assert len(contracts) == 1
+    contract = contracts[0]
+    assert contract["type"] == "forbidden"
+    assert contract["source_modules"] == ["job_helper"]
+    assert contract["forbidden_modules"] == ["playwright"]
+    assert contract["ignore_imports"] == [
+        "job_helper.infrastructure.browser.** -> playwright"
+    ]
+    assert contract["allow_indirect_imports"] is True
+
+
+def test_playwright_contract_allows_only_browser_submodules(tmp_path):
+    package = tmp_path / "src" / "job_helper"
+    shutil.copytree(
+        ROOT / "src" / "job_helper",
+        package,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    browser = package / "infrastructure" / "browser"
+    (browser / "nested").mkdir()
+    (browser / "nested" / "__init__.py").touch()
+    sources = {
+        browser / "__init__.py": "import playwright\n",
+        browser / "other_file.py": "import playwright\n",
+        browser / "nested" / "deep.py": "import playwright\n",
+        package / "infrastructure" / "settings_file.py": "import playwright\n",
+        package / "application" / "reader.py": "import playwright\n",
+        package / "composition.py": (
+            "from job_helper.infrastructure.browser.chrome_session import "
+            "ChromeSession\n"
+        ),
+    }
+    for path, source in sources.items():
+        with path.open("a", encoding="utf-8") as file:
+            file.write(source)
+    shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+
+    result = subprocess.run(
+        [
+            Path(sys.executable).with_name("lint-imports"),
+            "--config",
+            "pyproject.toml",
+            "--no-cache",
+        ],
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Capas KEPT" in result.stdout
+    assert "Sin Playwright fuera de browser BROKEN" in result.stdout
+    broken = set(re.findall(r"^-\s+(\S+) -> playwright\b", result.stdout, re.MULTILINE))
+    assert broken == {
+        "job_helper.infrastructure.browser",
         "job_helper.infrastructure.settings_file",
         "job_helper.application.reader",
     }

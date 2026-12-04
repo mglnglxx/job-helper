@@ -37,3 +37,11 @@ source_modules = ["job_helper"]
 forbidden_modules = ["yaml"]
 ignore_imports = ["job_helper.infrastructure.storage.** -> yaml"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Sin Playwright fuera de browser"
+type = "forbidden"
+source_modules = ["job_helper"]
+forbidden_modules = ["playwright"]
+ignore_imports = ["job_helper.infrastructure.browser.** -> playwright"]
+allow_indirect_imports = true

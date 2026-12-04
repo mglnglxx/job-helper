@@ -29,6 +29,7 @@ Se lanzan desde la raíz del repositorio.
 ## Lo que no se commitea ni se edita a mano
 
 - `.env`, `profile.md` y `criteria.yaml` guardan los datos de la persona. Git los ignora y no se commitean.
+- `.job-helper/`, con el perfil de Chrome y la sesión de LinkedIn, y `data/` guardan datos locales de la persona. Git los ignora y no se commitean.
 - APM genera `apm_modules/`, `.claude/`, `.mcp.json` y `apm.lock.yaml`, y ninguno se edita a mano. Git ignora los tres primeros; `apm.lock.yaml` está en el repositorio y lo actualiza APM.
 
 ## Idioma
