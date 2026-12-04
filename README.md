@@ -2,7 +2,7 @@
 
 Ayuda personal para buscar trabajo. Su primera funcionalidad será una lista diaria con las 5 ofertas de LinkedIn que mejor encajan con tu perfil, construida con Playwright conectado a tu Chrome por CDP, un modelo local de Ollama a través de LangChain y LangGraph, y un notebook de Jupyter como interfaz. No usa APIs de pago.
 
-El repositorio contiene la base del proyecto: el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. La capa de dominio tiene la oferta, los criterios, las reglas que descartan ofertas antes de pasarlas al modelo (el filtro de exclusión y la deduplicación por ID de LinkedIn) y el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados. También calcula las pausas humanas: el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto. El dominio también tiene las reglas del freno de emergencia. La capa de aplicación tiene `start_run`, que abre cada ejecución y escribe su log. `infrastructure/browser/` tiene el adaptador que espera esas duraciones, la sesión de Chrome por CDP, el modo «primer login» y la lectura de las señales de freno en una página, e `infrastructure/storage/`, el cargador de `criteria.yaml` y los ficheros del bloqueo y de los logs. `shared/` tiene el tipo de error, que usan el dominio y el cargador. `infrastructure/ai/` sigue vacía. Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+El repositorio contiene la base del proyecto: el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. La capa de dominio tiene la oferta, los criterios, las reglas que descartan ofertas antes de pasarlas al modelo (el filtro de exclusión y la deduplicación por ID de LinkedIn) y el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados. También calcula las pausas humanas: el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto. El dominio también tiene las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y el plan de escritura humana de un texto. La capa de aplicación tiene `start_run`, que abre cada ejecución y escribe su log, y `search_offers`, que busca ofertas en LinkedIn. `infrastructure/browser/` tiene el adaptador que espera esas duraciones, la sesión de Chrome por CDP, el modo «primer login», la lectura de las señales de freno en una página, el adaptador que busca en LinkedIn y el lector de las tarjetas de resultados, e `infrastructure/storage/`, el cargador de `criteria.yaml` y los ficheros del bloqueo y de los logs. `shared/` tiene el tipo de error, que usan el dominio y el cargador. `infrastructure/ai/` sigue vacía. Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Requisitos
 
@@ -63,11 +63,25 @@ Cada ejecución deja un JSON en `data/runs/<id de la ejecución>.json`, también
 
 - `run_id`, `started_at`, `finished_at` y `duration_seconds`: el id y las horas de la ejecución, en UTC.
 - `limits` y `counts`: los límites diarios aplicados y las búsquedas, ofertas abiertas y perfiles visitados.
-- `pages`: cada página visitada, con su tipo (`search`, `offer`, `profile` u `other`), su hora y, solo en las ofertas, el ID de LinkedIn.
+- `pages`: cada página visitada, con su tipo (`search`, `offer`, `profile` u `other`), su hora y, solo en las ofertas, el ID de LinkedIn. La búsqueda deja la página de empleos como `other` y la de resultados como `search`.
 - `paused_seconds`: la suma de las pausas.
 - `signal`, `result` y `error`: la señal que la paró, cómo terminó (`completed`, `stopped`, `locked` o `failed`) y el error: su código, su motivo o el nombre de la excepción, nunca su mensaje.
 
-El log no guarda cookies, valores de `.env`, el perfil de Chrome, URL ni texto de páginas, ni el nombre o la URL de los perfiles visitados. Los logs no se borran solos: quedan en `data/runs/` hasta que los borres.
+El log no guarda cookies, valores de `.env`, el perfil de Chrome, URL ni texto de páginas, ni el texto buscado, ni el nombre o la URL de los perfiles visitados. Los logs no se borran solos: quedan en `data/runs/` hasta que los borres.
+
+## Búsqueda de ofertas
+
+`search_offers(session.page, run)`, de `job_helper.composition`, devuelve la búsqueda de ofertas conectada a la página de la sesión de Chrome y a la ejecución en curso de `start_run`. Recibe un `SearchOffers` (de `job_helper.application.search_offers`), con las búsquedas de los criterios (`criteria.searches`) y el presupuesto diario, y devuelve, con `await`, un `FoundOffers` con las ofertas recogidas y el presupuesto con las búsquedas hechas.
+
+Hace una búsqueda por cada par puesto × ubicación, en orden: primero todas las ubicaciones del primer puesto y luego las del siguiente. Sin ubicaciones, hace una búsqueda por puesto. `searches.modality` no interviene en la búsqueda.
+
+Cada búsqueda abre `https://www.linkedin.com/jobs/`, la única URL que job-helper abre, y escribe como una persona: hace clic en la caja del puesto y lo escribe tecla a tecla, con pausas variables y algún error corregido con Backspace; si hay ubicación, vacía su caja y la escribe igual. Después pulsa Enter, espera los resultados, hace scroll de la lista con la rueda del ratón y lee las tarjetas. job-helper nunca construye una URL de búsqueda con parámetros. Tras abrir la página de empleos y tras cargar los resultados lee las señales de freno, antes de escribir, hacer scroll o leer tarjetas. Todas las pausas, también las de escritura, suman en `paused_seconds`.
+
+Una búsqueda cuenta en el presupuesto al pulsar Enter, así que hay como mucho las búsquedas que le quedan a `max_searches`. Se recogen como mucho las tarjetas que le quedan a `max_offers_opened` en total, y al llegar a esa cifra no se lanzan más búsquedas. Si alguno de los dos límites está agotado, no abre ninguna página. No abre ofertas ni visita perfiles.
+
+Cada tarjeta da una oferta con el ID de LinkedIn, el título, la empresa, la ubicación, la modalidad y la URL `https://www.linkedin.com/jobs/view/<id>`, sin descripción. La modalidad sale del sufijo que LinkedIn añade a la ubicación, como «(Remote)» o «(Híbrido)»; sin sufijo, es `unknown`. Las tarjetas sin ID se descartan, y una oferta repetida en la misma página o en otra búsqueda sale una sola vez, en el orden de la página. Las ofertas quedan en memoria: la búsqueda no guarda ni los términos buscados ni las tarjetas.
+
+Si la caja del puesto o la de la ubicación no aparece, o los resultados no cargan en el plazo, la búsqueda para con `LinkedInSearchError` y su motivo: `title_box_not_found`, `location_box_not_found` o `results_not_loaded`. No reintenta ni abre otra URL. No es una señal de freno: no deja el fichero de bloqueo, la ejecución termina como `failed` y el log guarda el motivo.
 
 ## Comprobaciones
 
