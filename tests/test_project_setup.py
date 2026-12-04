@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
 BASE_DEPENDENCIES = {"playwright", "jupyter", "pydantic"}
-DEV_DEPENDENCIES = {"pytest", "ruff", "import-linter"}
+DEV_DEPENDENCIES = {"pytest", "ruff", "import-linter", "pyyaml"}
 LAYERS = [
     "job_helper.composition",
     "job_helper.infrastructure",
@@ -60,6 +60,12 @@ def test_private_files_are_ignored():
     assert git_ignored(*paths) == set(paths)
 
 
+def test_templates_are_not_ignored():
+    paths = ["profile.example.md", "criteria.example.yaml"]
+    assert all((ROOT / path).is_file() for path in paths)
+    assert git_ignored(*paths) == set()
+
+
 def test_generated_files_are_ignored():
     paths = [
         ".venv/",
@@ -78,7 +84,8 @@ def test_generated_files_are_ignored():
 
 def test_env_example_keys():
     lines = (ROOT / ".env.example").read_text().splitlines()
-    values = dict(line.split("=", 1) for line in lines if line.strip())
+    keys = [line for line in lines if line.strip() and not line.startswith("#")]
+    values = dict(line.split("=", 1) for line in keys)
     assert values == {
         "GITHUB_TOKEN": "",
         "OLLAMA_BASE_URL": "http://localhost:11434",

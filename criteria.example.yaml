@@ -1,0 +1,118 @@
+# Búsquedas que lanza job-helper en LinkedIn. Solo busca ofertas de las últimas 24 horas, así que no hay campo de antigüedad de la oferta.
+searches:
+  # Puestos que se buscan, uno por búsqueda.
+  titles:
+    - Backend Developer
+    - Backend Engineer
+    - Python Developer
+  # Ubicaciones donde se buscan las ofertas.
+  locations:
+    - España
+  # Modalidad de la búsqueda: remote, hybrid u on_site.
+  modality: remote
+
+# Límites diarios. Cada persona ajusta los números, pero los límites no se pueden quitar.
+daily_limits:
+  # Ofertas que se abren como mucho al día.
+  max_offers_opened: 30
+  # Perfiles que se visitan como mucho al día, entre los asociados a ofertas que encajan.
+  max_profiles_visited: 3
+
+# El modelo local puntúa cada oferta de 0 a 100 y da su motivo. Desde fit_threshold, la oferta encaja y se visitan sus perfiles.
+scoring:
+  # Puntuación mínima para que una oferta encaje.
+  fit_threshold: 70
+  # Peso de cada criterio en la puntuación. Los pesos suman 100.
+  rubric:
+    # Cuánto se parece el stack de la oferta al que domina o está aprendiendo la persona.
+    stack_fit: 30
+    # Si el nivel que pide la oferta es el que busca la persona.
+    seniority: 15
+    # Si la modalidad y la ubicación de la oferta están entre las preferidas.
+    modality_and_location: 15
+    # Si el salario publicado llega al mínimo y al deseado.
+    salary: 15
+    # Si la empresa cumple las señales de confianza de company_trust.
+    company_trust: 15
+    # Si el tamaño de la empresa está entre los rangos preferidos.
+    company_size: 10
+
+# Lo que la persona prefiere en una oferta. Pesa en la puntuación del modelo.
+preferences:
+  # Ubicaciones donde la persona quiere trabajar.
+  locations:
+    - Valencia
+    - España
+  # Salario mínimo, en euros brutos al año. No es mayor que el deseado.
+  salary_min_eur_year: 38000
+  # Salario deseado, en euros brutos al año.
+  salary_desired_eur_year: 48000
+  # Modalidades aceptadas: remote, hybrid y on_site.
+  modality:
+    - remote
+    - hybrid
+  # Tamaños de empresa preferidos, con los rangos de empleados de LinkedIn.
+  company_size:
+    - "51-200"
+    - "201-500"
+  # Lo que la persona pide a las señales de confianza en la empresa.
+  company_trust:
+    # Si la empresa tiene que tener la página de LinkedIn verificada.
+    requires_verified_page: true
+    # Número mínimo de empleados de la empresa.
+    min_employees: 20
+    # Antigüedad mínima de la empresa, en años.
+    min_company_age_years: 2
+    # Si se aceptan ofertas de agencias de selección o consultoras.
+    accepts_staffing_agencies: false
+    # Si se aceptan ofertas republicadas.
+    accepts_reposts: false
+
+# Una coincidencia descarta la oferta antes de llegar al modelo.
+exclusions:
+  # Palabras en el título de la oferta.
+  title_keywords:
+    - Becario
+    - Comercial
+    - Preventa
+  # Palabras en la descripción de la oferta.
+  description_keywords:
+    - guardias 24/7
+    - disponibilidad para viajar
+  # Tecnologías que la persona no quiere usar.
+  technologies:
+    - COBOL
+    - SAP ABAP
+  # Idiomas que la oferta exige y la persona no habla.
+  required_languages:
+    - Alemán
+    - Neerlandés
+  # Niveles de experiencia de LinkedIn que no encajan.
+  seniority:
+    - Prácticas
+    - Sin experiencia
+    - Director
+  # Empresas descartadas.
+  companies:
+    - Acme Outsourcing
+    - Ficticia Consulting
+  # Sectores descartados.
+  sectors:
+    - Apuestas y juegos de azar
+  # Tipos de contrato descartados.
+  contract_types:
+    - Media jornada
+    - Temporal
+    - Voluntario
+
+# Reglas fijas que el modelo aplica al puntuar.
+rules:
+  # Si la oferta no publica salario, ese criterio no penaliza.
+  missing_salary_does_not_penalize: true
+  # Señales de confianza que se ven en LinkedIn: página verificada, número de empleados, antigüedad de la empresa, si es agencia de selección o consultora y si la oferta es una republicación.
+  trust_signals:
+    - verified_page
+    - employee_count
+    - company_age
+    - staffing_agency_or_consultancy
+    - repost
