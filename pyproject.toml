@@ -3,10 +3,10 @@ name = "job-helper"
 version = "0.1.0"
 description = "Ayuda personal para buscar trabajo"
 requires-python = "==3.13.*"
-dependencies = ["playwright==1.65.2", "jupyter==1.1.1", "pydantic==2.14.4"]
+dependencies = ["playwright==1.65.2", "jupyter==1.1.1", "pydantic==2.14.4", "pyyaml==6.0.4"]
 
 [dependency-groups]
-dev = ["import-linter==2.17", "pytest==9.2.0", "pyyaml==6.0.4", "ruff==0.17.6"]
+dev = ["import-linter==2.17", "pytest==9.2.0", "ruff==0.17.6"]
 
 [build-system]
 requires = ["uv_build==0.11.6"]
@@ -17,6 +17,7 @@ testpaths = ["tests"]
 
 [tool.importlinter]
 root_package = "job_helper"
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Capas"
@@ -28,3 +29,11 @@ layers = [
     "job_helper.domain",
     "job_helper.shared",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Sin PyYAML fuera de storage"
+type = "forbidden"
+source_modules = ["job_helper"]
+forbidden_modules = ["yaml"]
+ignore_imports = ["job_helper.infrastructure.storage.** -> yaml"]
+allow_indirect_imports = true

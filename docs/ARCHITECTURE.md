@@ -9,7 +9,7 @@ Estas rutas son la única referencia válida para ubicar archivos.
 | Presentación | `notebooks/*.ipynb` | El notebook de Jupyter. Obtiene los casos de uso de `composition.py` y solo usa tipos de `application/` y `shared/`. La carpeta todavía no existe: llega con el notebook. |
 | Aplicación | `src/job_helper/application/` | Casos de uso, comandos, consultas, DTO de salida y puertos. |
 | Dominio | `src/job_helper/domain/` | Entidades, value objects, reglas de negocio y catálogo de errores de negocio. |
-| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP con Playwright y la lectura de LinkedIn. `ai/`: Ollama a través de LangChain y LangGraph, que no se importan fuera de esta carpeta. `storage/`: lectura y escritura de ficheros. |
+| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP con Playwright y la lectura de LinkedIn. `ai/`: Ollama a través de LangChain y LangGraph, que no se importan fuera de esta carpeta. `storage/`: lectura y escritura de ficheros, como el cargador de `criteria.yaml` (`load_criteria`, en `criteria_file.py`). PyYAML solo se importa desde los submódulos de `storage/`, no desde su `__init__.py` ni desde fuera de la carpeta. |
 | Shared | `src/job_helper/shared/` | Piezas sin negocio que usan varias capas, como el tipo de error. |
 | Platform | — | Sin uso. Si hace falta, `src/job_helper/platform/`. |
 | Raíz de composición | `src/job_helper/composition.py` | Crea las implementaciones de `infrastructure/` y las inyecta en los casos de uso. |
@@ -27,7 +27,7 @@ Estas rutas son la única referencia válida para ubicar archivos.
 | --- | --- | --- |
 | `notebooks/*.ipynb` (Jupyter) | Presentación | Celdas delgadas: validan la forma de la entrada, invocan un caso de uso y muestran el resultado. Sin negocio ni acceso a datos (R-EST-08). |
 
-Playwright solo se importa en `infrastructure/browser/`, y LangChain y LangGraph solo en `infrastructure/ai/`.
+Playwright solo se importa en `infrastructure/browser/`; LangChain y LangGraph, solo en `infrastructure/ai/`, y PyYAML, solo en los submódulos de `infrastructure/storage/`, no en su `__init__.py`.
 
 ## Intensidad y organización
 
@@ -47,14 +47,16 @@ Funciones fábrica, en todos los módulos (R-PAR-08). La fábrica de un caso de 
 - Cómo se entregan: excepciones, la forma natural de Python (R-ERR-05).
 - Dónde vive el catálogo: el tipo de error, con `kind`, `code`, `message`, `entity`, `field` y la causa, va en `src/job_helper/shared/` porque lo usan varias capas. Las etiquetas y razones de negocio del catálogo, y la fábrica que las consulta, van en `src/job_helper/domain/`, porque shared no lleva negocio (R-SHR-02).
 - `kind` además de VALIDATION, NOT_FOUND y CONFLICT: ninguno.
+- Errores del fichero de criterios: un fallo al leer `criteria.yaml` o al comprobar sus claves, sus tipos y sus valores sale como `CriteriaFileError`, de `infrastructure/storage/criteria_file.py`. Es un error técnico, fuera del catálogo del dominio (R-INF-03), con `path`, `field` y `reason`. `reason` toma uno de estos valores: `not_found`, `unreadable`, `invalid_yaml`, `missing`, `wrong_type`, `unknown_key` y `unknown_value`. Solo `not_found`, `unreadable` e `invalid_yaml` llevan la excepción original como causa (R-ERR-03); los demás motivos nacen en el cargador. Esa causa puede llevar un trozo del fichero o su ruta, así que quien muestre el error enseña `reason`, `field` y el mensaje, no la causa (R-ERR-12). Si una regla del dominio rechaza los criterios, el cargador deja salir el mismo `DomainError`, con su `kind` y su `code`, y le añade la ruta del fichero como nota. Ni el mensaje de `CriteriaFileError` ni esa nota copian valores del fichero, salvo con `unknown_key`: `field` y el mensaje llevan la clave sobrante tal como está escrita.
 - Qué se hace fuera del dominio: el notebook decide qué mostrar según `kind` y `code` (R-ERR-11) y no enseña detalles internos (R-ERR-12). Los logs no llevan secretos (R-ERR-16).
 
 ## Verificación de fronteras
 
 - Herramienta: import-linter, en el grupo `dev` de `pyproject.toml` y configurada en `[tool.importlinter]`. `uv sync` la instala con el resto del grupo.
 - Comando: `uv run lint-imports`
-- Contrato: capas, de fuera hacia dentro: `job_helper.composition`, `job_helper.infrastructure`, `job_helper.application`, `job_helper.domain` y `job_helper.shared`. Cada una importa solo las que tiene debajo.
-- Imports de terceros en el dominio: el contrato solo ordena los paquetes de `job_helper` y no mira los de fuera. La prueba `tests/domain/test_domain_imports.py`, que corre con `uv run pytest`, recorre los módulos de `src/job_helper/domain/` y falla si alguno importa algo que no sea de la biblioteca estándar, de `job_helper.domain` o de `job_helper.shared` (R-DOM-01).
+- Contrato `Capas`, de fuera hacia dentro: `job_helper.composition`, `job_helper.infrastructure`, `job_helper.application`, `job_helper.domain` y `job_helper.shared`. Cada una importa solo las que tiene debajo.
+- Contrato `Sin PyYAML fuera de storage`, de tipo `forbidden`: falla si `storage/__init__.py` o un módulo de `job_helper` fuera de `job_helper.infrastructure.storage` importa `yaml` directamente; solo los submódulos de `job_helper.infrastructure.storage` pueden hacerlo. Permite las importaciones indirectas, así que un módulo que importa el cargador, y a través de él PyYAML, no lo rompe. Para que import-linter vea `yaml`, `[tool.importlinter]` activa `include_external_packages`.
+- Imports de terceros en el dominio: el contrato de capas solo ordena los paquetes de `job_helper`, y el de PyYAML solo mira `yaml`. La prueba `tests/domain/test_domain_imports.py`, que corre con `uv run pytest`, recorre los módulos de `src/job_helper/domain/` y falla si alguno importa algo que no sea de la biblioteca estándar, de `job_helper.domain` o de `job_helper.shared` (R-DOM-01).
 
 **R-EST-06 (DEF)** El proyecto DEBERÍA verificar en integración continua las reglas R-GEN-04, R-DOM-01, R-PRE-04, R-SHR-01 y R-EST-02 con una herramienta automática de análisis de dependencias del ecosistema del proyecto, configurada con contratos de capas y de importaciones prohibidas sobre las rutas del mapa.
 
@@ -64,6 +66,7 @@ Cualquier salto de un INV o desviación de un DEBERÍA se registra aquí.
 
 | Fecha | Regla | Decisión | Motivo |
 | --- | --- | --- | --- |
+| 2026-12-04 | R-INF-01 | `load_criteria` no implementa todavía ningún puerto. El primer caso de uso que lea los criterios define el puerto en `application/`, y `composition.py` le inyecta `load_criteria`. | Ninguna capa interior usa el cargador todavía. |
 | 2026-12-04 | R-DOM-01 | El dominio solo importa la biblioteca estándar, `job_helper.domain` y `job_helper.shared`. Pydantic define los modelos de las demás capas, no los del dominio. | Las reglas de negocio no dependen de librerías de terceros. La prueba de imports del dominio lo comprueba (ver «Verificación de fronteras»). |
 | 2026-12-01 | R-EST-06 | Las importaciones del notebook se revisan a mano con la checklist (R-AGT-06). | import-linter analiza paquetes de Python y no lee ficheros `.ipynb`. |
 | 2026-12-01 | R-EST-06 | `uv run lint-imports` se ejecuta en local, junto con los tests. | El repositorio no tiene integración continua. |

@@ -17,7 +17,7 @@ Se lanzan desde la raíz del repositorio.
 - `uv run pytest`: ejecuta los tests.
 - `uv run ruff check`: pasa el linter.
 - `uv run ruff format --check`: comprueba el formato sin cambiar ficheros.
-- `uv run lint-imports`: comprueba las fronteras entre capas con el contrato de `pyproject.toml`.
+- `uv run lint-imports`: comprueba las fronteras con los contratos de `pyproject.toml`.
 - `uv lock --check`: comprueba que `uv.lock` está al día con `pyproject.toml`.
 
 ## Cómo se trabaja

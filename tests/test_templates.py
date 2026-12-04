@@ -24,9 +24,14 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
 URL = re.compile(r"https?://|www\.|\b[\w-]+\.(com|es|org|net|io|dev)\b", re.IGNORECASE)
 
 TEXT_LIST = "lista de texto"
+EMPTY_LIST = "lista vacía"
 SECTION_KEYS = {
-    "searches": {"titles": TEXT_LIST, "locations": TEXT_LIST, "modality": str},
-    "daily_limits": {"max_offers_opened": int, "max_profiles_visited": int},
+    "searches": {"titles": TEXT_LIST, "locations": TEXT_LIST, "modality": TEXT_LIST},
+    "daily_limits": {
+        "max_searches": int,
+        "max_offers_opened": int,
+        "max_profiles_visited": int,
+    },
     "scoring": {"fit_threshold": int, "rubric": dict},
     "scoring.rubric": {
         "stack_fit": int,
@@ -55,7 +60,7 @@ SECTION_KEYS = {
         "title_keywords": TEXT_LIST,
         "description_keywords": TEXT_LIST,
         "technologies": TEXT_LIST,
-        "required_languages": TEXT_LIST,
+        "required_languages": EMPTY_LIST,
         "seniority": TEXT_LIST,
         "companies": TEXT_LIST,
         "sectors": TEXT_LIST,
@@ -64,6 +69,7 @@ SECTION_KEYS = {
     "rules": {"missing_salary_does_not_penalize": bool, "trust_signals": TEXT_LIST},
 }
 SECTIONS = {"searches", "daily_limits", "scoring", "preferences", "exclusions", "rules"}
+ROOT_KEYS = SECTIONS | {"accepted_languages"}
 MODALITIES = {"remote", "hybrid", "on_site"}
 COMPANY_SIZES = {
     "1-10",
@@ -122,6 +128,8 @@ def has_kind(value, kind):
             and bool(value)
             and all(isinstance(item, str) and item.strip() for item in value)
         )
+    if kind is EMPTY_LIST:
+        return value == []
     return type(value) is kind
 
 
@@ -140,7 +148,7 @@ def test_profile_example_has_no_contact_data():
 def test_criteria_example_is_valid_yaml():
     criteria = load_criteria()
     assert isinstance(criteria, dict)
-    assert set(criteria) == SECTIONS
+    assert set(criteria) == ROOT_KEYS
 
 
 @pytest.mark.parametrize("path", SECTION_KEYS)
@@ -163,8 +171,16 @@ def test_preferences_values():
     assert trust["min_company_age_years"] >= 0
 
 
-def test_searches_modality_is_remote():
-    assert load_criteria()["searches"]["modality"] == "remote"
+def test_searches_modality():
+    modality = load_criteria()["searches"]["modality"]
+    assert modality == ["remote"]
+    assert set(modality) <= MODALITIES
+
+
+def test_accepted_languages():
+    languages = load_criteria()["accepted_languages"]
+    assert has_kind(languages, TEXT_LIST)
+    assert languages == ["Español", "Inglés"]
 
 
 def test_criteria_example_keys_are_snake_case():
@@ -195,14 +211,17 @@ def test_fit_threshold():
 
 def test_daily_limits_are_positive():
     limits = load_criteria()["daily_limits"]
-    assert limits == {"max_offers_opened": 30, "max_profiles_visited": 3}
+    assert limits == {
+        "max_searches": 3,
+        "max_offers_opened": 30,
+        "max_profiles_visited": 3,
+    }
     assert all(type(value) is int and value > 0 for value in limits.values())
 
 
-def test_criteria_example_has_no_offer_age_nor_max_searches():
-    criteria = load_criteria()
-    assert not [key for key in keys(criteria["searches"]) if OFFER_AGE.search(key)]
-    assert "max_searches" not in set(keys(criteria))
+def test_criteria_example_has_no_offer_age():
+    searches = load_criteria()["searches"]
+    assert not [key for key in keys(searches) if OFFER_AGE.search(key)]
 
 
 def test_rules():
