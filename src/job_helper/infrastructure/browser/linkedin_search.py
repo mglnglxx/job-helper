@@ -1,16 +1,21 @@
 import re
 from collections.abc import Callable, Sequence
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import Locator, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from job_helper.application.ports import OfferDetail
 from job_helper.domain.emergency_stop import EmergencySignal
 from job_helper.domain.human_typing import BACKSPACE, Keystroke
 from job_helper.domain.job_offer import JobOffer
 from job_helper.infrastructure.browser.emergency_signals import read_emergency_signal
 from job_helper.infrastructure.browser.job_cards import JOB_LINK_MARK, parse_job_cards
+from job_helper.infrastructure.browser.job_detail import (
+    DESCRIPTION_HEADINGS,
+    parse_job_detail,
+)
 
 JOBS_URL = "https://www.linkedin.com/jobs/"
 
@@ -29,10 +34,15 @@ BOX_ROLES = ("combobox", "searchbox")
 
 BOX_TIMEOUT_MS = 10_000
 RESULTS_TIMEOUT_MS = 15_000
+DETAIL_TIMEOUT_MS = 15_000
 SCROLL_STEP_PIXELS = 600
 
 LinkedInSearchReason = Literal[
-    "title_box_not_found", "location_box_not_found", "results_not_loaded"
+    "title_box_not_found",
+    "location_box_not_found",
+    "results_not_loaded",
+    "offer_link_not_found",
+    "offer_not_loaded",
 ]
 
 _MESSAGES: dict[LinkedInSearchReason, str] = {
@@ -41,6 +51,10 @@ _MESSAGES: dict[LinkedInSearchReason, str] = {
         "motivo: location_box_not_found; no aparece la caja de la ubicación"
     ),
     "results_not_loaded": "motivo: results_not_loaded; los resultados no cargan",
+    "offer_link_not_found": (
+        "motivo: offer_link_not_found; no aparece el enlace de la oferta"
+    ),
+    "offer_not_loaded": "motivo: offer_not_loaded; el detalle de la oferta no carga",
 }
 
 
@@ -104,6 +118,33 @@ class LinkedInJobSearch:
     async def read_job_cards(self) -> tuple[JobOffer, ...]:
         return parse_job_cards(await self._page.content())
 
+    async def open_offer(self, linkedin_id: str) -> None:
+        link = self._page.locator(_offer_link_selector(linkedin_id)).first
+        try:
+            await link.wait_for(state="visible", timeout=BOX_TIMEOUT_MS)
+        except PlaywrightTimeoutError as error:
+            raise LinkedInSearchError(reason="offer_link_not_found") from error
+        await link.scroll_into_view_if_needed()
+        box = await link.bounding_box()
+        if box is None:
+            raise LinkedInSearchError(reason="offer_link_not_found")
+        await self._page.mouse.click(
+            box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        )
+        try:
+            # La URL distingue el panel nuevo del de la oferta anterior.
+            await self._page.wait_for_url(
+                lambda url: _names_offer(url, linkedin_id), timeout=DETAIL_TIMEOUT_MS
+            )
+            await self._page.get_by_text(_DESCRIPTION_HEADING).first.wait_for(
+                state="visible", timeout=DETAIL_TIMEOUT_MS
+            )
+        except PlaywrightTimeoutError as error:
+            raise LinkedInSearchError(reason="offer_not_loaded") from error
+
+    async def read_offer_detail(self) -> OfferDetail:
+        return parse_job_detail(await self._page.content())
+
     async def _find_box(
         self, names: re.Pattern[str], reason: LinkedInSearchReason
     ) -> Locator:
@@ -128,3 +169,26 @@ class LinkedInJobSearch:
 
 def _is_results_url(url: str) -> bool:
     return urlsplit(url).path.rstrip("/") != urlsplit(JOBS_URL).path.rstrip("/")
+
+
+_DESCRIPTION_HEADING = re.compile(
+    "^\\s*(" + "|".join(re.escape(name) for name in DESCRIPTION_HEADINGS) + ")\\s*$",
+    re.IGNORECASE,
+)
+
+
+def _offer_link_selector(linkedin_id: str) -> str:
+    base = f"{JOB_LINK_MARK}{linkedin_id}".replace("\\", "\\\\").replace('"', '\\"')
+    return ", ".join(
+        [f'a[href*="{base}/"]', f'a[href*="{base}?"]', f'a[href*="{base}#"]']
+        + [f'a[href$="{base}"]']
+    )
+
+
+def _names_offer(url: str, linkedin_id: str) -> bool:
+    parts = urlsplit(url)
+    return linkedin_id in parse_qs(parts.query).get("currentJobId", []) or bool(
+        re.search(
+            rf"{re.escape(JOB_LINK_MARK)}{re.escape(linkedin_id)}(?:/|$)", parts.path
+        )
+    )

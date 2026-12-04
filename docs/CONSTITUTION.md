@@ -36,6 +36,10 @@ Todo el código de job-helper cumple estas reglas, también el que todavía no e
 ## Datos personales
 
 - **Rol en el tratamiento:** responsable.
-- **Interesados:** la persona que usa la herramienta y los reclutadores cuyos perfiles visita. Sin menores de 14 años.
+- **Interesados:** la persona que usa la herramienta, los reclutadores cuyos perfiles visita y las personas que LinkedIn muestra en el equipo de contratación de las ofertas que abre. Sin menores de 14 años.
 - **Categorías especiales:** no.
 - **Estado de la DPIA:** no necesaria, por uso personal y volumen bajo: pocos perfiles al día.
+
+### Equipo de contratación de las ofertas
+
+Al abrir una oferta, job-helper lee el nombre visible de la primera persona del equipo de contratación que LinkedIn muestra en ella. Ni su cargo, ni su perfil, ni su foto, ni las demás personas del equipo. El nombre sirve para saber quién contrata y decidir si la oferta interesa. Solo vive en memoria durante la ejecución y se pierde al terminar el proceso: no va al log, a ningún fichero ni a un modelo de IA. La base es el interés legítimo de la persona usuaria (RGPD 6.1.f): quien contrata publica su nombre en la propia oferta, en su papel profesional. Esta nota sustituye a informar una a una a esas personas (RGPD 14.5.b); si algún día job-helper usa el nombre para escribirles, hay que informarlas en la primera comunicación (RGPD 14.3.b).

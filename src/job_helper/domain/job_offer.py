@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 
@@ -28,3 +28,4 @@ class JobOffer:
     seniority: str | None = None
     contract_type: str | None = None
     sector: str | None = None
+    hiring_contact: str | None = field(default=None, repr=False)
