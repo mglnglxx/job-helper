@@ -17,10 +17,29 @@ _REASONS = MappingProxyType(
         "unknown": _Reason(
             ErrorKind.VALIDATION, "{label} tiene un valor que el dominio no reconoce."
         ),
+        "locked": _Reason(
+            ErrorKind.CONFLICT,
+            "Hay un bloqueo por freno de emergencia en {label}: la ejecución no "
+            "empieza hasta que la persona borre el fichero de bloqueo.",
+        ),
+        "captcha": _Reason(
+            ErrorKind.CONFLICT,
+            "La señal captcha paró la ejecución en {label}; queda bloqueada.",
+        ),
+        "unusual_activity": _Reason(
+            ErrorKind.CONFLICT,
+            "La señal unusual_activity paró la ejecución en {label}; queda bloqueada.",
+        ),
+        "session_closed": _Reason(
+            ErrorKind.CONFLICT,
+            "La señal session_closed paró la ejecución en {label}; queda bloqueada.",
+        ),
     }
 )
 
-_LABELS = frozenset({"scoring.rubric", "criteria.accepted_languages"})
+_LABELS = frozenset(
+    {"scoring.rubric", "criteria.accepted_languages", "run.emergency_stop"}
+)
 
 
 def domain_error(

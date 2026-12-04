@@ -2,7 +2,7 @@
 
 Ayuda personal para buscar trabajo. Su primera funcionalidad será una lista diaria con las 5 ofertas de LinkedIn que mejor encajan con tu perfil, construida con Playwright conectado a tu Chrome por CDP, un modelo local de Ollama a través de LangChain y LangGraph, y un notebook de Jupyter como interfaz. No usa APIs de pago.
 
-El repositorio contiene la base del proyecto: el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. La capa de dominio tiene la oferta, los criterios, las reglas que descartan ofertas antes de pasarlas al modelo (el filtro de exclusión y la deduplicación por ID de LinkedIn) y el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados. También calcula las pausas humanas: el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto. `infrastructure/browser/` tiene el adaptador que espera esas duraciones, la sesión de Chrome por CDP y el modo «primer login», e `infrastructure/storage/`, el cargador de `criteria.yaml`. `shared/` tiene el tipo de error, que usan el dominio y el cargador. La capa de aplicación e `infrastructure/ai/` siguen vacías. Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+El repositorio contiene la base del proyecto: el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. La capa de dominio tiene la oferta, los criterios, las reglas que descartan ofertas antes de pasarlas al modelo (el filtro de exclusión y la deduplicación por ID de LinkedIn) y el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados. También calcula las pausas humanas: el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto. El dominio también tiene las reglas del freno de emergencia. La capa de aplicación tiene `start_run`, que abre cada ejecución y escribe su log. `infrastructure/browser/` tiene el adaptador que espera esas duraciones, la sesión de Chrome por CDP, el modo «primer login» y la lectura de las señales de freno en una página, e `infrastructure/storage/`, el cargador de `criteria.yaml` y los ficheros del bloqueo y de los logs. `shared/` tiene el tipo de error, que usan el dominio y el cargador. `infrastructure/ai/` sigue vacía. Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Requisitos
 
@@ -48,6 +48,26 @@ Chrome se abre con ese perfil en la página de inicio de sesión de LinkedIn. In
 `chrome_session()`, de `job_helper.composition`, devuelve la sesión, que se usa con `async with`. Al abrirse, lanza Chrome visible con el perfil, elige un puerto libre en `127.0.0.1`, lo guarda en `data/chrome-port` y se conecta por CDP. Después comprueba que existe la cookie `li_at` de LinkedIn, sin leer su valor; si falta, para con un error que pide `first_login`. Si el perfil ya está abierto en otro Chrome, por ejemplo en un primer login sin cerrar, la sesión para con el motivo `chrome_exited`: cierra ese Chrome antes de abrirla.
 
 Al salir del bloque, o si la sesión falla al abrirse, cierra Chrome y borra `data/chrome-port`. Git ignora `.job-helper/` y `data/`, así que el perfil con tu sesión no se sube al repositorio.
+
+## Freno de emergencia y log
+
+Cada ejecución empieza con `start_run`, de `job_helper.composition`, que devuelve la ejecución en curso; se usa con `with`. Quien recorra LinkedIn lee la página abierta tras cada página con `read_emergency_signal`, sin navegar, hacer clic ni escribir, y pasa lo que encuentra a `check_signal`. La ejecución para ante una de estas señales:
+
+- `captcha`: LinkedIn pide una verificación de seguridad.
+- `unusual_activity`: LinkedIn avisa de actividad inusual o de cuenta restringida, o abre otro punto de control.
+- `session_closed`: LinkedIn pide iniciar sesión.
+
+Al parar, escribe `data/emergency-stop.lock`, un JSON con la señal, la hora en que se detectó y el id de la ejecución, y sale con el error `run.emergency_stop.<señal>`. Mientras ese fichero exista, ninguna ejecución empieza: sale el error `run.emergency_stop.locked`. job-helper no borra el fichero ni reintenta. Revisa LinkedIn en Chrome y, cuando esté en orden, borra el fichero a mano; la siguiente ejecución empieza con normalidad. `first_login` funciona con el bloqueo puesto, por si hay que volver a iniciar sesión.
+
+Cada ejecución deja un JSON en `data/runs/<id de la ejecución>.json`, también la que no empieza por el bloqueo, la que para por una señal y la que falla. Lleva estas claves:
+
+- `run_id`, `started_at`, `finished_at` y `duration_seconds`: el id y las horas de la ejecución, en UTC.
+- `limits` y `counts`: los límites diarios aplicados y las búsquedas, ofertas abiertas y perfiles visitados.
+- `pages`: cada página visitada, con su tipo (`search`, `offer`, `profile` u `other`), su hora y, solo en las ofertas, el ID de LinkedIn.
+- `paused_seconds`: la suma de las pausas.
+- `signal`, `result` y `error`: la señal que la paró, cómo terminó (`completed`, `stopped`, `locked` o `failed`) y el error: su código, su motivo o el nombre de la excepción, nunca su mensaje.
+
+El log no guarda cookies, valores de `.env`, el perfil de Chrome, URL ni texto de páginas, ni el nombre o la URL de los perfiles visitados. Los logs no se borran solos: quedan en `data/runs/` hasta que los borres.
 
 ## Comprobaciones
 
