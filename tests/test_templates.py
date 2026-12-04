@@ -48,6 +48,7 @@ SECTION_KEYS = {
         "modality": TEXT_LIST,
         "company_size": TEXT_LIST,
         "company_trust": dict,
+        "desired_seniority": str,
     },
     "preferences.company_trust": {
         "requires_verified_page": bool,
@@ -164,6 +165,7 @@ def test_preferences_values():
     preferences = load_criteria()["preferences"]
     assert set(preferences["modality"]) <= MODALITIES
     assert set(preferences["company_size"]) <= COMPANY_SIZES
+    assert preferences["desired_seniority"] == "mid"
     salary_min = preferences["salary_min_eur_year"]
     assert 0 < salary_min <= preferences["salary_desired_eur_year"]
     trust = preferences["company_trust"]

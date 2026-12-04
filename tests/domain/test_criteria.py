@@ -15,7 +15,7 @@ from job_helper.domain.criteria import (
     Searches,
     TrustSignal,
 )
-from job_helper.domain.job_offer import Modality
+from job_helper.domain.job_offer import Modality, Seniority
 from job_helper.shared.errors import DomainError, ErrorKind
 
 EXAMPLE_RUBRIC = {
@@ -52,6 +52,7 @@ def criteria(rubric=None, accepted_languages=("Español", "Inglés", "Alemán"))
                 accepts_staffing_agencies=False,
                 accepts_reposts=False,
             ),
+            desired_seniority=Seniority.MID,
         ),
         exclusions=Exclusions(
             title_keywords=("Becario", "Comercial", "Preventa"),

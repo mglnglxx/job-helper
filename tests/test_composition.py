@@ -248,3 +248,45 @@ def test_search_offers_connects_linkedin_adapter_with_pacing_wait(
     assert captured["run"] is run
     assert isinstance(captured["search_page"], FakeAdapter)
     assert isinstance(captured["rng"], random.Random)
+
+
+def test_build_daily_shortlist_uses_project_paths(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = object()
+    captured: dict[str, object] = {}
+    sentinel = object()
+
+    def fake_make(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(composition, "make_build_daily_shortlist", fake_make)
+
+    result = composition.build_daily_shortlist(page)  # type: ignore[arg-type]
+
+    assert result is sentinel
+    assert captured["start_run"] is composition.start_run
+    assert captured["wait"] is composition.wait
+    assert composition.PROFILE_FILE == Path("profile.md")
+    assert composition.OFFER_STATE_FILE == Path("data/offer-state.sqlite")
+    profile = captured["profile_source"]
+    assert isinstance(profile, composition.ProfileFile)
+    assert profile._path == Path("profile.md")
+    state = captured["offer_state"]
+    assert isinstance(state, composition.SqliteOfferStateStore)
+    assert state._path == Path("data/offer-state.sqlite")
+    assert state._clock is composition._utc_now
+    assert captured["clock"] is composition._utc_now
+
+    built: list[tuple[object, object]] = []
+
+    class FakeAdapter:
+        def __init__(self, page_arg: object, *, wait: object) -> None:
+            built.append((page_arg, wait))
+
+    monkeypatch.setattr(composition, "LinkedInJobSearch", FakeAdapter)
+    with composition.start_run(command()) as run:
+        search = captured["search_offers"](run)  # type: ignore[operator]
+    assert callable(search)
+    assert built == [(page, composition.wait)]

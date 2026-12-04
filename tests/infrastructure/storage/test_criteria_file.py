@@ -4,7 +4,7 @@ import pytest
 import yaml
 
 from job_helper.domain.criteria import Criteria, TrustSignal
-from job_helper.domain.job_offer import Modality
+from job_helper.domain.job_offer import Modality, Seniority
 from job_helper.infrastructure.storage.criteria_file import (
     CriteriaFileError,
     load_criteria,
@@ -79,6 +79,7 @@ def test_example_template_loads():
     assert isinstance(criteria, Criteria)
     assert criteria.daily_limits.max_searches == 3
     assert criteria.accepted_languages == ("Español", "Inglés")
+    assert criteria.preferences.desired_seniority is Seniority.MID
     assert_modalities(criteria.searches.modality, (Modality.REMOTE,))
     assert criteria.exclusions.required_languages == ()
     assert criteria.rules.trust_signals == tuple(TrustSignal)
@@ -157,6 +158,7 @@ def test_non_utf8_file_fails(tmp_path):
         "searches.modality",
         "scoring.rubric.company_size",
         "preferences.company_trust.accepts_reposts",
+        "preferences.desired_seniority",
     ],
 )
 def test_missing_field_fails(tmp_path, field):
@@ -185,6 +187,7 @@ def test_missing_field_fails(tmp_path, field):
         pytest.param("searches.modality", 1, id="numero-en-modalidad"),
         pytest.param("preferences.modality", ["remote", 2], id="numero-en-modalidades"),
         pytest.param("rules.trust_signals", "repost", id="texto-suelto-en-senales"),
+        pytest.param("preferences.desired_seniority", 3, id="numero-en-seniority"),
         pytest.param("daily_limits", [3, 30, 3], id="seccion-que-no-es-mapeo"),
         pytest.param("scoring.rubric", 100, id="subseccion-que-no-es-mapeo"),
         pytest.param(None, "", id="fichero-vacio"),
@@ -220,6 +223,7 @@ def test_unknown_key_fails(tmp_path, field):
         pytest.param("searches.modality", "unknown", id="unknown-suelto"),
         pytest.param("preferences.modality", ["unknown"], id="unknown-en-lista"),
         pytest.param("rules.trust_signals", ["verified_page", "glassdoor"], id="senal"),
+        pytest.param("preferences.desired_seniority", "principal", id="seniority"),
     ],
 )
 def test_unknown_value_fails(tmp_path, field, value):

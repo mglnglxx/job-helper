@@ -9,12 +9,27 @@ from job_helper.domain.human_typing import Keystroke
 from job_helper.domain.job_offer import JobOffer
 
 Clock = Callable[[], datetime]
+Wait = Callable[[float], None]
 
 
 class EmergencyLockStore(Protocol):
     def is_locked(self) -> bool: ...
 
     def lock(self, lock: EmergencyLock) -> None: ...
+
+
+class ProfileSource(Protocol):
+    def read_profile(self) -> str: ...
+
+
+class OfferStateStore(Protocol):
+    def load_known_ids(self) -> frozenset[str]: ...
+
+    def mark_seen(self, linkedin_id: str) -> None: ...
+
+    def mark_rejected(self, linkedin_id: str) -> None: ...
+
+    def mark_applied(self, linkedin_id: str) -> None: ...
 
 
 class RunLogWriter(Protocol):
@@ -24,6 +39,11 @@ class RunLogWriter(Protocol):
 @dataclass(frozen=True, slots=True)
 class OfferDetail:
     description: str
+    employee_range: tuple[int, int] | None = None
+    founded_year: int | None = None
+    verified_page: bool = False
+    staffing_agency_or_consultancy: bool = False
+    repost: bool = False
     hiring_contact: str | None = field(default=None, repr=False)
 
 

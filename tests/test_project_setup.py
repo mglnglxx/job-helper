@@ -8,7 +8,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
-BASE_DEPENDENCIES = {"playwright", "jupyter", "pydantic", "pyyaml"}
+BASE_DEPENDENCIES = {
+    "playwright",
+    "jupyter",
+    "pydantic",
+    "pyyaml",
+    "langgraph-checkpoint-sqlite",
+}
 DEV_DEPENDENCIES = {"pytest", "ruff", "import-linter"}
 LAYERS = [
     "job_helper.composition",
@@ -55,6 +61,7 @@ def test_expected_dependencies_declared():
     assert PYPROJECT["project"]["name"] == "job-helper"
     assert names(PYPROJECT["project"]["dependencies"]) == BASE_DEPENDENCIES
     assert "pyyaml==6.0.4" in PYPROJECT["project"]["dependencies"]
+    assert "langgraph-checkpoint-sqlite==3.1.3" in PYPROJECT["project"]["dependencies"]
     dev = names(PYPROJECT["dependency-groups"]["dev"])
     assert DEV_DEPENDENCIES <= dev
     assert "pyyaml" not in dev
@@ -241,6 +248,73 @@ def test_playwright_contract_allows_only_browser_submodules(tmp_path):
     assert broken == {
         "job_helper.infrastructure.browser",
         "job_helper.infrastructure.settings_file",
+        "job_helper.application.reader",
+    }
+
+
+def test_langgraph_only_in_infrastructure_contract():
+    config = PYPROJECT["tool"]["importlinter"]
+    contracts = [
+        c
+        for c in config["contracts"]
+        if c["name"] == "Sin LangGraph fuera de infrastructure"
+    ]
+    assert len(contracts) == 1
+    contract = contracts[0]
+    assert contract["type"] == "forbidden"
+    assert contract["source_modules"] == ["job_helper"]
+    assert contract["forbidden_modules"] == ["langgraph"]
+    assert contract["ignore_imports"] == ["job_helper.infrastructure.** -> langgraph"]
+    assert contract["allow_indirect_imports"] is True
+
+
+def test_langgraph_contract_allows_only_infrastructure_submodules(tmp_path):
+    package = tmp_path / "src" / "job_helper"
+    shutil.copytree(
+        ROOT / "src" / "job_helper",
+        package,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    infrastructure = package / "infrastructure"
+    (infrastructure / "nested").mkdir()
+    (infrastructure / "nested" / "__init__.py").touch()
+    sources = {
+        infrastructure / "other_file.py": "import langgraph\n",
+        infrastructure / "nested" / "deep.py": "import langgraph\n",
+        infrastructure / "__init__.py": "import langgraph\n",
+        package / "domain" / "reader.py": "import langgraph\n",
+        package / "application" / "reader.py": "import langgraph\n",
+        package / "composition.py": (
+            "from job_helper.infrastructure.storage.offer_state_store import "
+            "SqliteOfferStateStore\n"
+        ),
+    }
+    for path, source in sources.items():
+        with path.open("a", encoding="utf-8") as file:
+            file.write(source)
+    shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
+
+    result = subprocess.run(
+        [
+            Path(sys.executable).with_name("lint-imports"),
+            "--config",
+            "pyproject.toml",
+            "--no-cache",
+        ],
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src")},
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Capas KEPT" in result.stdout
+    assert "Sin LangGraph fuera de infrastructure BROKEN" in result.stdout
+    broken = set(re.findall(r"^-\s+(\S+) -> langgraph\b", result.stdout, re.MULTILINE))
+    assert broken == {
+        "job_helper.infrastructure",
+        "job_helper.domain.reader",
         "job_helper.application.reader",
     }
 

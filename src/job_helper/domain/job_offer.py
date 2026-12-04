@@ -9,6 +9,12 @@ class Modality(StrEnum):
     UNKNOWN = "unknown"
 
 
+class Seniority(StrEnum):
+    JUNIOR = "junior"
+    MID = "mid"
+    SENIOR = "senior"
+
+
 @dataclass(frozen=True, slots=True)
 class SalaryRange:
     min_eur_year: int
@@ -28,4 +34,9 @@ class JobOffer:
     seniority: str | None = None
     contract_type: str | None = None
     sector: str | None = None
+    employee_range: tuple[int, int] | None = None
+    founded_year: int | None = None
+    verified_page: bool = False
+    staffing_agency_or_consultancy: bool = False
+    repost: bool = False
     hiring_contact: str | None = field(default=None, repr=False)

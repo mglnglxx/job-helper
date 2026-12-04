@@ -21,7 +21,7 @@ daily_limits:
   # Perfiles que se visitan como mucho al día, entre los asociados a ofertas que encajan.
   max_profiles_visited: 3
 
-# El modelo local puntúa cada oferta de 0 a 100 y da su motivo. Desde fit_threshold, la oferta encaja y se visitan sus perfiles.
+# job-helper puntúa cada oferta de 0 a 100 con los pesos de rubric. La lista diaria descarta las ofertas que no llegan a fit_threshold.
 scoring:
   # Puntuación mínima para que una oferta encaje.
   fit_threshold: 70
@@ -40,7 +40,7 @@ scoring:
     # Si el tamaño de la empresa está entre los rangos preferidos.
     company_size: 10
 
-# Lo que la persona prefiere en una oferta. Pesa en la puntuación del modelo.
+# Lo que la persona prefiere en una oferta. Pesa en la puntuación de job-helper.
 preferences:
   # Ubicaciones donde la persona quiere trabajar.
   locations:
@@ -54,6 +54,8 @@ preferences:
   modality:
     - remote
     - hybrid
+  # Nivel de experiencia que busca la persona: junior, mid o senior.
+  desired_seniority: mid
   # Tamaños de empresa preferidos, con los rangos de empleados de LinkedIn.
   company_size:
     - "51-200"
@@ -71,7 +73,7 @@ preferences:
     # Si se aceptan ofertas republicadas.
     accepts_reposts: false
 
-# Una coincidencia descarta la oferta antes de llegar al modelo.
+# Una coincidencia descarta la oferta antes de puntuarla.
 exclusions:
   # Palabras en el título de la oferta.
   title_keywords:
@@ -111,7 +113,7 @@ accepted_languages:
   - Español
   - Inglés
 
-# Reglas fijas que el modelo aplica al puntuar.
+# Reglas fijas que job-helper aplica al puntuar.
 rules:
   # Si la oferta no publica salario, ese criterio no penaliza.
   missing_salary_does_not_penalize: true

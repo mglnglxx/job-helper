@@ -12,7 +12,7 @@ Entran:
 
 - las ofertas de empleo de LinkedIn de las últimas 24 horas;
 - los filtros fijos de la búsqueda;
-- la puntuación de cada oferta, de 0 a 100 y con su motivo, que hace un modelo local;
+- la puntuación de cada oferta, de 0 a 100, que job-helper calcula de forma determinista con los pesos de `scoring.rubric`, sin modelo;
 - la visita a los perfiles asociados a una oferta que encaja.
 
 Quedan fuera:
@@ -43,3 +43,11 @@ Todo el código de job-helper cumple estas reglas, también el que todavía no e
 ### Equipo de contratación de las ofertas
 
 Al abrir una oferta, job-helper lee el nombre visible de la primera persona del equipo de contratación que LinkedIn muestra en ella. Ni su cargo, ni su perfil, ni su foto, ni las demás personas del equipo. El nombre sirve para saber quién contrata y decidir si la oferta interesa. Solo vive en memoria durante la ejecución y se pierde al terminar el proceso: no va al log, a ningún fichero ni a un modelo de IA. La base es el interés legítimo de la persona usuaria (RGPD 6.1.f): quien contrata publica su nombre en la propia oferta, en su papel profesional. Esta nota sustituye a informar una a una a esas personas (RGPD 14.5.b); si algún día job-helper usa el nombre para escribirles, hay que informarlas en la primera comunicación (RGPD 14.3.b).
+
+### Estado de las ofertas y perfil
+
+job-helper guarda en `data/offer-state.sqlite` el estado de cada oferta que devuelve la búsqueda: su ID de LinkedIn, su estado (vista, rechazada o solicitada) y la fecha en que se marcó. Nada más. Sirve para no volver a abrir una oferta ya vista, rechazada o solicitada. El fichero vive en `data/`, que git ignora, no sale del ordenador y se conserva hasta que la persona lo borra: job-helper no lo borra ni lo recorta.
+
+El texto de `profile.md` se lee del fichero local en cada ejecución, solo en memoria, para sacar los términos del stack y puntuar las ofertas. No se guarda en ningún sitio.
+
+Ese estado y ese perfil los trata la propia persona usuaria, en su ordenador y para su búsqueda de empleo, sin que nada salga de él: quedan en la excepción doméstica (RGPD 2.2.c) y no necesitan una base del RGPD 6. La excepción no cubre el nombre de contratación: sigue con la base del apartado anterior y no va al estado de las ofertas, al log ni a ningún fichero.
