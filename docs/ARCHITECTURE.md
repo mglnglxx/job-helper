@@ -6,7 +6,7 @@ Estas rutas son la única referencia válida para ubicar archivos.
 
 | Rol | Ruta o glob | Notas |
 | --- | --- | --- |
-| Presentación | `notebooks/*.ipynb` | El notebook de Jupyter. Obtiene los casos de uso de `composition.py` y solo usa tipos de `application/` y `shared/`. La carpeta todavía no existe: la crea la issue del notebook. |
+| Presentación | `notebooks/*.ipynb` | El notebook de Jupyter. Obtiene los casos de uso de `composition.py` y solo usa tipos de `application/` y `shared/`. La carpeta todavía no existe: llega con el notebook. |
 | Aplicación | `src/job_helper/application/` | Casos de uso, comandos, consultas, DTO de salida y puertos. |
 | Dominio | `src/job_helper/domain/` | Entidades, value objects, reglas de negocio y catálogo de errores de negocio. |
 | Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP con Playwright y la lectura de LinkedIn. `ai/`: Ollama a través de LangChain y LangGraph, que no se importan fuera de esta carpeta. `storage/`: lectura y escritura de ficheros. |
@@ -14,6 +14,7 @@ Estas rutas son la única referencia válida para ubicar archivos.
 | Platform | — | Sin uso. Si hace falta, `src/job_helper/platform/`. |
 | Raíz de composición | `src/job_helper/composition.py` | Crea las implementaciones de `infrastructure/` y las inyecta en los casos de uso. |
 | Pruebas | `tests/` | Las pruebas de cada capa reproducen la estructura de `src/job_helper/` (R-TST-05). Las de la configuración del proyecto y la que importa el paquete y sus capas van en la raíz de `tests/`. |
+| Plantillas | `profile.example.md` y `criteria.example.yaml`, en la raíz | Plantillas con datos inventados de `profile.md` y `criteria.yaml`, los ficheros con los datos de la persona que git ignora. |
 
 ## Módulos
 
@@ -62,6 +63,6 @@ Cualquier salto de un INV o desviación de un DEBERÍA se registra aquí.
 
 | Fecha | Regla | Decisión | Motivo |
 | --- | --- | --- | --- |
-| 2026-12-01 | R-DOM-01 | Pydantic se usa en todas las capas para definir los modelos. | La issue #1 fija Pydantic para los modelos del proyecto. Es una librería de modelos y validación, sin entrada/salida. |
+| 2026-12-01 | R-DOM-01 | Pydantic se usa en todas las capas para definir los modelos. | Pydantic es la librería de modelos del proyecto: modela y valida datos, sin entrada/salida. |
 | 2026-12-01 | R-EST-06 | Las importaciones del notebook se revisan a mano con la checklist (R-AGT-06). | import-linter analiza paquetes de Python y no lee ficheros `.ipynb`. |
 | 2026-12-01 | R-EST-06 | `uv run lint-imports` se ejecuta en local, junto con los tests. | El repositorio no tiene integración continua. |
