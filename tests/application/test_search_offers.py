@@ -28,7 +28,7 @@ from job_helper.domain.criteria import (
 )
 from job_helper.domain.emergency_stop import EmergencySignal
 from job_helper.domain.human_typing import BACKSPACE
-from job_helper.domain.job_offer import JobOffer, Modality
+from job_helper.domain.job_offer import JobOffer, Modality, Seniority
 from job_helper.domain.volume_budget import VolumeBudget
 from job_helper.infrastructure.storage.run_log_file import RunLogFile
 from job_helper.shared.errors import DomainError
@@ -113,6 +113,7 @@ def make_criteria(searches):
                 accepts_staffing_agencies=False,
                 accepts_reposts=False,
             ),
+            desired_seniority=Seniority.MID,
         ),
         exclusions=Exclusions(
             title_keywords=(),
@@ -553,8 +554,8 @@ def test_id_excluded_in_a_card_is_not_evaluated_again_in_another_search():
 
 def test_found_offers_carry_detail_in_opening_order():
     details = {
-        "1": OfferDetail("Descripcion uno", CONTACT),
-        "2": OfferDetail("Descripcion dos", None),
+        "1": OfferDetail("Descripcion uno", hiring_contact=CONTACT),
+        "2": OfferDetail("Descripcion dos"),
     }
     page = FakeSearchPage(cards=[(offer(1), offer(2))], details=details)
     search, command, run, _, _ = build(page)
@@ -569,6 +570,37 @@ def test_found_offers_carry_detail_in_opening_order():
     assert [o.hiring_contact for o in found.offers] == [CONTACT, None]
     assert found.offers[0].title == "Titulo 1"
     assert found.budget.offers_opened == 2
+
+
+def test_offer_carries_company_data_from_detail():
+    details = {
+        "1": OfferDetail(
+            "Descripcion uno",
+            employee_range=(51, 200),
+            founded_year=2015,
+            verified_page=True,
+            staffing_agency_or_consultancy=True,
+            repost=True,
+            hiring_contact=CONTACT,
+        ),
+        "2": OfferDetail("Descripcion dos"),
+    }
+    page = FakeSearchPage(cards=[(offer(1), offer(2))], details=details)
+    search, command, run, _, _ = build(page)
+
+    found = execute(search, command, run)
+
+    first, second = found.offers
+    assert first.employee_range == (51, 200)
+    assert first.founded_year == 2015
+    assert first.verified_page is True
+    assert first.staffing_agency_or_consultancy is True
+    assert first.repost is True
+    assert second.employee_range is None
+    assert second.founded_year is None
+    assert second.verified_page is False
+    assert second.staffing_agency_or_consultancy is False
+    assert second.repost is False
 
 
 def test_signal_on_offer_stops_without_reading_or_opening_more():
@@ -596,8 +628,8 @@ def test_signal_on_offer_stops_without_reading_or_opening_more():
 
 def test_log_has_offer_pages_and_reading_pauses_without_contact(tmp_path):
     details = {
-        "1": OfferDetail("Descripcion uno", CONTACT),
-        "2": OfferDetail("Descripcion dos", CONTACT),
+        "1": OfferDetail("Descripcion uno", hiring_contact=CONTACT),
+        "2": OfferDetail("Descripcion dos", hiring_contact=CONTACT),
     }
     page = FakeSearchPage(cards=[(offer(1), offer(2))], details=details)
     search, command, run, _, writer = build(page)
@@ -618,7 +650,7 @@ def test_log_has_offer_pages_and_reading_pauses_without_contact(tmp_path):
 
 
 def test_offer_detail_repr_hides_contact():
-    detail = OfferDetail("Descripcion", CONTACT)
+    detail = OfferDetail("Descripcion", hiring_contact=CONTACT)
 
     assert CONTACT not in repr(detail)
     assert detail.hiring_contact == CONTACT

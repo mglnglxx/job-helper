@@ -15,7 +15,7 @@ from job_helper.domain.criteria import (
     TrustSignal,
 )
 from job_helper.domain.exclusion import Exclusion, find_exclusion
-from job_helper.domain.job_offer import JobOffer, Modality, SalaryRange
+from job_helper.domain.job_offer import JobOffer, Modality, SalaryRange, Seniority
 
 EXAMPLE_EXCLUSIONS = Exclusions(
     title_keywords=("Becario", "Comercial", "Preventa"),
@@ -77,6 +77,7 @@ def criteria(
                 accepts_staffing_agencies=False,
                 accepts_reposts=False,
             ),
+            desired_seniority=Seniority.MID,
         ),
         exclusions=exclusions,
         rules=Rules(

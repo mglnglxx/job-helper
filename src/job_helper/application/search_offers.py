@@ -92,6 +92,11 @@ def make_search_offers(
                 offer = replace(
                     card,
                     description=detail.description,
+                    employee_range=detail.employee_range,
+                    founded_year=detail.founded_year,
+                    verified_page=detail.verified_page,
+                    staffing_agency_or_consultancy=detail.staffing_agency_or_consultancy,
+                    repost=detail.repost,
                     hiring_contact=detail.hiring_contact,
                 )
                 if find_exclusion(offer, criteria) is None:

@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from job_helper.domain.errors import fail
-from job_helper.domain.job_offer import Modality
+from job_helper.domain.job_offer import Modality, Seniority
 from job_helper.domain.languages import resolve_language
 
 
@@ -65,6 +65,7 @@ class Preferences:
     modality: tuple[Modality, ...]
     company_size: tuple[str, ...]
     company_trust: CompanyTrust
+    desired_seniority: Seniority
 
 
 @dataclass(frozen=True, slots=True)

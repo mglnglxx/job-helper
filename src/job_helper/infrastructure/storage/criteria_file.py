@@ -5,7 +5,7 @@ from typing import Any, Literal, get_type_hints
 import yaml
 
 from job_helper.domain.criteria import Criteria, TrustSignal
-from job_helper.domain.job_offer import Modality
+from job_helper.domain.job_offer import Modality, Seniority
 from job_helper.shared.errors import DomainError
 
 CriteriaFileReason = Literal[
@@ -23,6 +23,7 @@ _REQUESTABLE_MODALITIES = frozenset(
     modality.value for modality in Modality if modality is not Modality.UNKNOWN
 )
 _TRUST_SIGNALS = frozenset(signal.value for signal in TrustSignal)
+_SENIORITIES = frozenset(level.value for level in Seniority)
 
 
 class CriteriaFileError(Exception):
@@ -123,6 +124,11 @@ def _convert(hint: Any, value: Any, path: Path, field: str) -> Any:
         texts = _texts(value, path, field)
         _require_known(texts, _TRUST_SIGNALS, path, field)
         return tuple(TrustSignal(text) for text in texts)
+    if hint is Seniority:
+        if not isinstance(value, str):
+            raise CriteriaFileError(path=path, field=field, reason="wrong_type")
+        _require_known((value,), _SENIORITIES, path, field)
+        return Seniority(value)
     raise TypeError(f"Tipo de campo sin lectura desde YAML: {field}")
 
 

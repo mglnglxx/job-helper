@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from job_helper.application.ports import OfferDetail
 from job_helper.infrastructure.browser.job_detail import parse_job_detail
 
@@ -90,3 +92,60 @@ def test_name_and_role_split_by_line_break_keep_only_the_name():
     )
 
     assert parse_job_detail(html).hiring_contact == "Luis Inventado"
+
+
+@pytest.mark.parametrize(
+    "name", ["job_detail_company_en.html", "job_detail_company_es.html"]
+)
+def test_company_data_in_english_and_spanish(name):
+    detail = read(name)
+
+    assert detail.employee_range == (51, 200)
+    assert detail.founded_year == 2015
+    assert detail.verified_page is True
+    assert detail.staffing_agency_or_consultancy is True
+    assert detail.repost is True
+    assert detail.description == "Construimos servicios internos de prueba."
+    assert detail.hiring_contact == "Ana Inventada"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("10,001+ employees", (10001, 10001)),
+        ("120 empleados", (120, 120)),
+        ("1.001-5.000 empleados", (1001, 5000)),
+    ],
+)
+def test_company_data_employee_range_forms(text, expected):
+    detail = parse_job_detail(f"<main><p>{text}</p></main>")
+
+    assert detail.employee_range == expected
+
+
+def test_company_data_absent_gives_none_and_false():
+    detail = read("job_detail_with_team.html")
+
+    assert detail.employee_range is None
+    assert detail.founded_year is None
+    assert detail.verified_page is False
+    assert detail.staffing_agency_or_consultancy is False
+    assert detail.repost is False
+
+
+def test_company_data_absent_when_only_in_description_or_hiring_section():
+    html = (
+        "<main><section><h2>About the job</h2>"
+        "<p>51-200 employees. Founded 2015. Verified. Reposted. Consultora</p>"
+        "</section><section><h2>Meet the hiring team</h2>"
+        "<div><p>Ana Inventada</p><p>Staffing and Recruiting 120 employees</p></div>"
+        "</section></main>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.employee_range is None
+    assert detail.founded_year is None
+    assert detail.verified_page is False
+    assert detail.staffing_agency_or_consultancy is False
+    assert detail.repost is False
