@@ -1,4 +1,5 @@
 import json
+import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from job_helper.application.start_run import StartRun
 from job_helper.domain.criteria import DailyLimits
 from job_helper.domain.emergency_stop import EmergencySignal
 from job_helper.domain.volume_budget import VolumeBudget
+from job_helper.infrastructure.browser import pacing
 from job_helper.shared.errors import DomainError
 
 
@@ -215,3 +217,34 @@ def test_first_login_ignores_lock_file(
 
     assert len(calls) == 1
     assert (project / "data" / "emergency-stop.lock").is_file()
+
+
+def test_search_offers_connects_linkedin_adapter_with_pacing_wait(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = object()
+    built: list[tuple[object, object]] = []
+
+    class FakeAdapter:
+        def __init__(self, page_arg: object, *, wait: object) -> None:
+            built.append((page_arg, wait))
+
+    captured: dict[str, object] = {}
+    sentinel = object()
+
+    def fake_make(**kwargs: object) -> object:
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(composition, "LinkedInJobSearch", FakeAdapter)
+    monkeypatch.setattr(composition, "make_search_offers", fake_make)
+
+    with composition.start_run(command()) as run:
+        result = composition.search_offers(page, run)  # type: ignore[arg-type]
+
+    assert result is sentinel
+    assert built == [(page, composition.wait)]
+    assert composition.wait is pacing.wait
+    assert captured["run"] is run
+    assert isinstance(captured["search_page"], FakeAdapter)
+    assert isinstance(captured["rng"], random.Random)
