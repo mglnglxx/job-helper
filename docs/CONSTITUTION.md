@@ -10,7 +10,7 @@ La usa una persona que busca trabajo, en su propio ordenador.
 
 Entran:
 
-- las ofertas de empleo de LinkedIn de las últimas 24 horas;
+- las ofertas de empleo de LinkedIn de las últimas 24 horas, que la búsqueda pide con el filtro de fecha de LinkedIn;
 - los filtros fijos de la búsqueda;
 - la puntuación de cada oferta, de 0 a 100, que job-helper calcula de forma determinista con los pesos de `scoring.rubric`, sin modelo;
 - la visita a los perfiles asociados a una oferta que encaja.
@@ -27,7 +27,7 @@ Quedan fuera:
 Todo el código de job-helper cumple estas reglas, también el que todavía no existe: cada issue que añade una funcionalidad las aplica desde el principio.
 
 - **Coste cero.** Sin APIs ni servicios de pago. El modelo corre en local con Ollama.
-- **Comportamiento humano en LinkedIn.** job-helper usa el Chrome real de la persona, con su sesión: el Google Chrome instalado, visible, ni headless ni Chromium, con el perfil dedicado `.job-helper/chrome-profile` y nunca el perfil personal. Da los pasos de uno en uno, nunca en paralelo. Hace pausas al azar y dedica a cada oferta un tiempo de lectura según su longitud. Escribe letra a letra y comete algún error que luego corrige. No trabaja de madrugada ni a la misma hora cada día.
+- **Comportamiento humano en LinkedIn.** job-helper usa el Chrome real de la persona, con su sesión: el Google Chrome instalado, visible, ni headless ni Chromium, con el perfil dedicado `.job-helper/chrome-profile` y nunca el perfil personal. Da los pasos de uno en uno, nunca en paralelo. Hace pausas al azar y dedica a cada oferta un tiempo de lectura según su longitud. Escribe letra a letra y comete algún error que luego corrige. No trabaja de madrugada ni a la misma hora cada día. Para buscar, abre por su dirección solo `https://www.linkedin.com/jobs/`; escribe solo en la caja de búsqueda y en la caja del filtro de ubicación; y hace clic en esas cajas, en los filtros de ubicación y de fecha, en «Mostrar resultados» y en las tarjetas para abrir las ofertas. Nunca construye URLs con `keywords`, `geoId` ni `f_TPR`, no inicia sesión y no escribe en ningún otro campo.
 - **Límite diario.** Siempre hay un límite diario de ofertas y otro de perfiles. Los números salen de `criteria.yaml` y cada persona los ajusta, pero el límite no se puede quitar.
 - **Freno de emergencia.** Ante un captcha, una actividad inusual o la sesión cerrada, el proceso para, deja Chrome abierto en la página donde apareció la señal, avisa y deja un bloqueo que solo la persona quita. job-helper no resuelve ni salta ninguna verificación.
 - **Los datos de la persona no salen de su ordenador.** `profile.md`, `criteria.yaml`, `.env`, `.job-helper/` y `data/` quedan fuera de git, y el repositorio solo lleva plantillas con datos inventados.

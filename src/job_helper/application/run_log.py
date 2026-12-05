@@ -12,6 +12,10 @@ class PageKind(StrEnum):
     OTHER = "other"
 
 
+class RunNotice(StrEnum):
+    ZERO_CARDS = "zero_cards"
+
+
 class RunResult(StrEnum):
     COMPLETED = "completed"
     STOPPED = "stopped"
@@ -53,5 +57,6 @@ class RunLog:
     signal: EmergencySignal | None
     signal_mark: str | None
     signal_origin: SignalOrigin | None
+    notices: tuple[RunNotice, ...]
     result: RunResult
     error: str | None

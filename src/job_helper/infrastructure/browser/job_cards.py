@@ -4,6 +4,7 @@ from html.parser import HTMLParser
 from job_helper.domain.deduplication import deduplicate_offers
 from job_helper.domain.job_offer import JobOffer, Modality
 
+JOB_CARD_KEY_PREFIX = "job-card-component-ref-"
 JOB_LINK_MARK = "/jobs/view/"
 JOB_URL_PREFIX = "https://www.linkedin.com/jobs/view/"
 
@@ -48,7 +49,7 @@ class _CardCollector(HTMLParser):
         # Cada nivel abierto: (etiqueta, si oculta su subárbol).
         self._stack: list[tuple[str, bool]] = []
         self._hidden_levels = 0
-        self._li_levels = 0
+        self._card_depth: int | None = None
         self._texts: list[str] | None = None
         self._href: str | None = None
         self.cards: list[tuple[str | None, list[str]]] = []
@@ -65,12 +66,16 @@ class _CardCollector(HTMLParser):
         self._stack.append((tag, hides))
         if hides:
             self._hidden_levels += 1
-        if tag == "li":
-            self._li_levels += 1
-            if self._li_levels == 1:
-                self._texts = []
-                self._href = None
-        elif (
+        if (
+            self._card_depth is None
+            and tag == "div"
+            and attributes.get("role") == "button"
+            and (attributes.get("componentkey") or "").startswith(JOB_CARD_KEY_PREFIX)
+        ):
+            self._card_depth = len(self._stack)
+            self._texts = []
+            self._href = None
+        if (
             tag == "a"
             and self._texts is not None
             and self._href is None
@@ -88,8 +93,7 @@ class _CardCollector(HTMLParser):
             open_tag, hides = self._stack.pop()
             if hides:
                 self._hidden_levels -= 1
-            if open_tag == "li":
-                self._close_li()
+            self._close_card_if_open()
             if open_tag == tag:
                 break
 
@@ -105,16 +109,16 @@ class _CardCollector(HTMLParser):
     def close(self) -> None:
         super().close()
         while self._stack:
-            open_tag, hides = self._stack.pop()
+            _, hides = self._stack.pop()
             if hides:
                 self._hidden_levels -= 1
-            if open_tag == "li":
-                self._close_li()
+            self._close_card_if_open()
 
-    def _close_li(self) -> None:
-        self._li_levels -= 1
-        if self._li_levels == 0 and self._texts is not None:
-            self.cards.append((self._href, self._texts))
+    def _close_card_if_open(self) -> None:
+        if self._card_depth is not None and len(self._stack) < self._card_depth:
+            if self._texts is not None:
+                self.cards.append((self._href, self._texts))
+            self._card_depth = None
             self._texts = None
 
 

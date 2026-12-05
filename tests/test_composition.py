@@ -215,6 +215,7 @@ def test_stopped_run_files_have_no_secrets(project: Path) -> None:
         "signal",
         "signal_mark",
         "signal_origin",
+        "notices",
         "result",
         "error",
     }

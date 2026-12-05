@@ -7,7 +7,7 @@ import pytest
 
 from job_helper.application import search_offers as search_offers_module
 from job_helper.application.ports import OfferDetail
-from job_helper.application.run_log import PageKind, RunResult
+from job_helper.application.run_log import PageKind, RunNotice, RunResult
 from job_helper.application.search_offers import (
     RESULTS_SCROLL_STEPS,
     FoundOffers,
@@ -142,11 +142,18 @@ def typed(plan):
     return "".join(k.key for k in plan if k.key != BACKSPACE)
 
 
+class LocationError(Exception):
+    reason = "unknown_location"
+
+
 class FakeSearchPage:
     """Anota cada llamada; `cards` da las tarjetas de cada lectura, por orden."""
 
-    def __init__(self, cards=(), signals=(), details=None):
+    def __init__(self, cards=(), signals=(), details=None, unknown_location=None):
         self.calls = []
+        self.checked = []
+        self.picked = []
+        self.unknown_location = unknown_location
         self.opened = []
         self.details = details or {}
         self.cards = list(cards)
@@ -164,16 +171,26 @@ class FakeSearchPage:
         index = sum(1 for c in self.calls if c == "read_signal") - 1
         return self.signals[index] if index < len(self.signals) else None
 
-    async def type_title(self, plan):
-        self.calls.append("type_title")
-        self.plans.append(("title", tuple(plan)))
+    def check_locations(self, locations):
+        self.calls.append("check_locations")
+        self.checked.append(tuple(locations))
+        if self.unknown_location is not None and self.unknown_location in locations:
+            raise LocationError("fijo")
 
-    async def type_location(self, plan):
-        self.calls.append("type_location")
-        self.plans.append(("location", tuple(plan)))
+    async def type_query(self, plan):
+        self.calls.append("type_query")
+        self.plans.append(("query", tuple(plan)))
 
     async def submit_search(self):
         self.calls.append("submit_search")
+
+    async def pick_location(self, location, plan):
+        self.calls.append("pick_location")
+        self.picked.append(location)
+        self.plans.append(("location", tuple(plan)))
+
+    async def filter_last_24_hours(self):
+        self.calls.append("filter_last_24_hours")
 
     async def pause(self, seconds):
         self.calls.append("pause")
@@ -260,12 +277,18 @@ def test_offer_opening_follows_the_planned_steps_in_order(monkeypatch):
     execute(search, command, run)
 
     assert page.calls == [
+        "check_locations",
         "open_jobs_page",
         "read_signal",
         "pause",
-        "type_title",
-        "type_location",
+        "type_query",
         "submit_search",
+        "read_signal",
+        "pause",
+        "pick_location",
+        "read_signal",
+        "pause",
+        "filter_last_24_hours",
         "read_signal",
         "pause",
         "scroll_results",
@@ -281,19 +304,128 @@ def test_offer_opening_follows_the_planned_steps_in_order(monkeypatch):
     assert page.pauses[-1] == READING_SECONDS
     assert len(page.scroll_pauses) == RESULTS_SCROLL_STEPS - 1
     assert [(kind, typed(plan)) for kind, plan in page.plans] == [
-        ("title", TITLE_A),
+        ("query", TITLE_A),
         ("location", CITY_X),
     ]
 
 
-def test_search_without_location_does_not_type_location():
+def test_search_without_location_skips_location_filter():
     page = FakeSearchPage(cards=[()])
     search, command, run, _, _ = build(page, searches=Searches((TITLE_A,), (), ()))
 
     execute(search, command, run)
 
-    assert "type_location" not in page.calls
-    assert [kind for kind, _ in page.plans] == ["title"]
+    assert "check_locations" not in page.calls
+    assert "pick_location" not in page.calls
+    assert "filter_last_24_hours" in page.calls
+    assert [kind for kind, _ in page.plans] == ["query"]
+
+
+def test_query_text_includes_modality_words():
+    page = FakeSearchPage(cards=[()])
+    searches = Searches((TITLE_A,), (), (Modality.REMOTE, Modality.HYBRID))
+    search, command, run, _, _ = build(page, searches=searches)
+
+    execute(search, command, run)
+
+    assert [(kind, typed(plan)) for kind, plan in page.plans] == [
+        ("query", f"{TITLE_A} remote or hybrid")
+    ]
+
+
+def test_locations_are_checked_once_and_before_opening_any_page():
+    page = FakeSearchPage(cards=[(), ()])
+    searches = Searches((TITLE_A, TITLE_B), (CITY_X,), ())
+    search, command, run, _, _ = build(page, searches=searches)
+
+    execute(search, command, run)
+
+    assert page.calls[0] == "check_locations"
+    assert page.calls.count("check_locations") == 1
+    assert page.checked == [(CITY_X,)]
+    assert page.picked == [CITY_X, CITY_X]
+
+
+def test_unknown_location_fails_before_opening_any_page():
+    page = FakeSearchPage(unknown_location=CITY_Y)
+    searches = Searches((TITLE_A,), (CITY_X, CITY_Y), ())
+    search, command, run, store, writer = build(page, searches=searches)
+
+    with pytest.raises(LocationError):
+        execute(search, command, run)
+
+    assert page.calls == ["check_locations"]
+    assert page.checked == [(CITY_X, CITY_Y)]
+    assert store.locks == []
+    assert writer.logs[0].pages == ()
+    assert writer.logs[0].result is RunResult.FAILED
+
+
+def test_search_reads_signal_after_each_filter():
+    page = FakeSearchPage(cards=[()])
+    search, command, run, _, _ = build(page)
+
+    execute(search, command, run)
+
+    calls = page.calls
+    for step in ("submit_search", "pick_location", "filter_last_24_hours"):
+        assert calls[calls.index(step) + 1] == "read_signal"
+    assert calls[calls.index("scroll_results") + 1] == "read_signal"
+
+
+def test_signal_after_location_stops_before_date_filter():
+    page = FakeSearchPage(signals=[None, None, detected()])
+    search, command, run, store, _ = build(page)
+
+    with pytest.raises(DomainError):
+        execute(search, command, run)
+
+    assert "pick_location" in page.calls
+    assert "filter_last_24_hours" not in page.calls
+    assert len(store.locks) == 1
+
+
+def test_signal_after_date_filter_stops_before_scroll():
+    page = FakeSearchPage(signals=[None, None, None, detected()])
+    search, command, run, store, _ = build(page)
+
+    with pytest.raises(DomainError):
+        execute(search, command, run)
+
+    assert "filter_last_24_hours" in page.calls
+    assert "scroll_results" not in page.calls
+    assert len(store.locks) == 1
+
+
+def test_zero_cards_adds_notice_and_runs_next_search():
+    page = FakeSearchPage(cards=[(), (offer(1),)])
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, writer = build(page, searches=searches)
+
+    found = execute(search, command, run)
+
+    assert [o.linkedin_id for o in found.offers] == ["1"]
+    assert found.budget.searches == 2
+    assert writer.logs[0].notices == (RunNotice.ZERO_CARDS,)
+
+
+def test_zero_cards_notice_is_added_once_per_search():
+    page = FakeSearchPage(cards=[(), ()])
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, writer = build(page, searches=searches)
+
+    execute(search, command, run)
+
+    assert writer.logs[0].notices == (RunNotice.ZERO_CARDS, RunNotice.ZERO_CARDS)
+
+
+def test_run_with_cards_has_no_notices():
+    page = FakeSearchPage(cards=[(offer(1),)])
+    search, command, run, _, writer = build(page)
+
+    execute(search, command, run)
+
+    assert writer.logs[0].notices == ()
 
 
 def test_signal_after_jobs_page_stops_without_typing_or_clicking():
@@ -304,7 +436,7 @@ def test_signal_after_jobs_page_stops_without_typing_or_clicking():
         execute(search, command, run)
 
     assert raised.value.code == "run.emergency_stop.captcha"
-    assert page.calls == ["open_jobs_page", "read_signal"]
+    assert page.calls == ["check_locations", "open_jobs_page", "read_signal"]
     (lock,) = store.locks
     assert lock.signal is EmergencySignal.CAPTCHA
     (log,) = writer.logs
@@ -339,7 +471,8 @@ def test_signal_after_results_stops_without_pause_scroll_cards_or_next_search():
 
 def test_signal_after_scroll_stops_before_reading_cards():
     page = FakeSearchPage(
-        cards=[(offer(1),)], signals=[None, None, detected(EmergencySignal.CAPTCHA)]
+        cards=[(offer(1),)],
+        signals=[None, None, None, None, detected(EmergencySignal.CAPTCHA)],
     )
     search, command, run, store, writer = build(page)
 
@@ -361,7 +494,7 @@ def test_signal_after_scroll_stops_before_reading_cards():
 def test_signal_after_reading_pause_stops_before_using_offer(monkeypatch):
     page = FakeSearchPage(
         cards=[(offer(1), offer(2))],
-        signals=[None, None, None, None, detected()],
+        signals=[None] * 6 + [detected()],
         details={"1": OfferDetail("Descripcion uno"), "2": OfferDetail("dos")},
     )
     search, command, run, store, writer = build(page)
@@ -485,7 +618,7 @@ def test_zero_limits_open_no_page(limits):
     found = execute(search, command, run)
 
     assert found.offers == ()
-    assert page.calls == []
+    assert [c for c in page.calls if c != "check_locations"] == []
     assert found.budget.searches == 0
     assert writer.logs[0].pages == ()
     assert writer.logs[0].result is RunResult.COMPLETED
@@ -658,7 +791,7 @@ def test_offer_carries_company_data_from_detail():
 def test_signal_on_offer_stops_without_reading_or_opening_more():
     page = FakeSearchPage(
         cards=[(offer(1), offer(2))],
-        signals=[None, None, None, detected()],
+        signals=[None, None, None, None, detected()],
     )
     searches = Searches((TITLE_A, TITLE_B), (), ())
     search, command, run, store, writer = build(page, searches=searches)
@@ -693,7 +826,7 @@ def test_log_has_offer_pages_and_reading_pauses_without_contact(tmp_path):
     typing_pauses = sum(k.pause for _, plan in page.plans for k in plan)
     expected = sum(page.pauses) + sum(page.scroll_pauses) + typing_pauses
     assert log.paused_seconds == pytest.approx(expected)
-    assert len(page.pauses) == 4
+    assert len(page.pauses) == 6
     RunLogFile(tmp_path).write(log)
     (written,) = tmp_path.glob("*.json")
     for text in (repr(log), written.read_text(encoding="utf-8")):
@@ -711,10 +844,10 @@ def test_offer_detail_repr_hides_contact():
 
 def test_technical_error_propagates_and_run_fails_without_lock():
     class BoxError(Exception):
-        reason = "title_box_not_found"
+        reason = "search_box_not_found"
 
     class FailingPage(FakeSearchPage):
-        async def type_title(self, plan):
+        async def type_query(self, plan):
             raise BoxError("fijo")
 
     page = FailingPage()
@@ -726,4 +859,4 @@ def test_technical_error_propagates_and_run_fails_without_lock():
     assert store.locks == []
     (log,) = writer.logs
     assert log.result is RunResult.FAILED
-    assert log.error == "title_box_not_found"
+    assert log.error == "search_box_not_found"

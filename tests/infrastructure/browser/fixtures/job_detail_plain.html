@@ -4,17 +4,20 @@
 <body>
 <nav><a href="/feed/">Inicio ficticio</a></nav>
 <div><p>Tarjeta lateral de prueba</p></div>
-<section>
+<section componentkey="auto-component-7c1f0a52-5555-4d0e-9a11-000000000005">
   <h2>Python Developer</h2>
   <p>Acme Ficticia</p>
 </section>
 <section>
   <h2>About the job</h2>
-  <p>Construimos   servicios <b>internos</b> de prueba.</p>
-  <div hidden>Texto oculto de la descripción</div>
-  <p aria-hidden="true">Duplicado para lectores de pantalla</p>
-  <ul><li>Python</li><li>SQL</li></ul>
-  <script>track()</script>
+  <div data-testid="expandable-text-box">
+    <p>Construimos   servicios <b>internos</b> de prueba.</p>
+    <div hidden>Texto oculto de la descripción</div>
+    <p aria-hidden="true">Duplicado para lectores de pantalla</p>
+    <ul><li>Python</li><li>SQL</li></ul>
+    <script>track()</script>
+  </div>
+  <div data-testid="expandable-text-box"><p>Segunda caja ficticia</p></div>
 </section>
 <section>
   <h2>Meet the hiring team</h2>
