@@ -10,11 +10,18 @@ from job_helper import composition
 from job_helper.application.run_log import PageKind
 from job_helper.application.start_run import StartRun
 from job_helper.domain.criteria import DailyLimits
-from job_helper.domain.emergency_stop import EmergencySignal
+from job_helper.domain.emergency_stop import (
+    EmergencyDetection,
+    EmergencySignal,
+    SignalOrigin,
+    emergency_stop_error,
+    ensure_not_locked,
+)
 from job_helper.domain.job_offer import JobOffer, Modality
 from job_helper.domain.offer_scoring import OfferScore
 from job_helper.domain.volume_budget import VolumeBudget
 from job_helper.infrastructure.browser import pacing
+from job_helper.infrastructure.browser.emergency_signals import detect_emergency_signal
 from job_helper.shared.errors import DomainError, ErrorKind
 
 
@@ -78,10 +85,14 @@ def complete_run() -> str:
     return run.run_id
 
 
+def detection(signal: EmergencySignal = EmergencySignal.CAPTCHA) -> EmergencyDetection:
+    return EmergencyDetection(signal, "captcha", SignalOrigin.IFRAME)
+
+
 def stop_run(signal: EmergencySignal = EmergencySignal.CAPTCHA) -> str:
     with pytest.raises(DomainError), composition.start_run(command()) as run:
         run.page_visited(PageKind.SEARCH)
-        run.check_signal(signal)
+        run.check_signal(detection(signal))
     return run.run_id
 
 
@@ -174,11 +185,20 @@ def test_stopped_run_files_have_no_secrets(project: Path) -> None:
     (project / ".env").write_text("GITHUB_TOKEN=secret-token-marker\n")
     cookie = "li_at=cookie-marker-123"
     (project / "profile.md").write_text("Nombre: persona-marker")
+    page_url = "https://www.linkedin.com/jobs/search/?session=page-url-marker"
+    frame_url = "https://client-api.arkoselabs.com/fc/gc/?token=frame-url-marker"
+    found = detect_emergency_signal(
+        url=page_url, title="Empleos", visible_frame_urls=[frame_url]
+    )
+    assert found is not None
 
-    with pytest.raises(DomainError), composition.start_run(command()) as run:
+    with (
+        pytest.raises(DomainError) as stopped,
+        composition.start_run(command()) as run,
+    ):
         run.page_visited(PageKind.SEARCH)
         run.page_visited(PageKind.OFFER, "999")
-        run.check_signal(EmergencySignal.UNUSUAL_ACTIVITY)
+        run.check_signal(found)
 
     log_file = project / "data" / "runs" / f"{run.run_id}.json"
     lock_file = project / "data" / "emergency-stop.lock"
@@ -193,9 +213,17 @@ def test_stopped_run_files_have_no_secrets(project: Path) -> None:
         "pages",
         "paused_seconds",
         "signal",
+        "signal_mark",
+        "signal_origin",
         "result",
         "error",
     }
+    log = read_json(log_file)
+    assert (log["signal"], log["signal_mark"], log["signal_origin"]) == (
+        "captcha",
+        "arkoselabs",
+        "iframe",
+    )
     for file in (log_file, lock_file):
         text = file.read_text(encoding="utf-8")
         for marker in (
@@ -203,8 +231,12 @@ def test_stopped_run_files_have_no_secrets(project: Path) -> None:
             cookie,
             "cookie-marker",
             "persona-marker",
+            "page-url-marker",
+            "frame-url-marker",
         ):
             assert marker not in text
+    error_text = f"{stopped.value} {stopped.value.__notes__ if hasattr(stopped.value, '__notes__') else ''}"
+    assert "url-marker" not in error_text
 
 
 def test_first_login_ignores_lock_file(
@@ -348,14 +380,17 @@ class FakeSession:
     def __init__(self):
         self.opened = 0
         self.closed = 0
+        self.kept_open = 0
         self.page = object()
 
-    async def __aenter__(self):
+    async def open(self):
         self.opened += 1
-        return self
 
-    async def __aexit__(self, *exc):
+    async def close(self):
         self.closed += 1
+
+    async def keep_open(self):
+        self.kept_open += 1
 
 
 SECRET = "VALOR-SECRETO"
@@ -577,6 +612,74 @@ def test_run_daily_shortlist_closes_chrome_on_interrupt(
     assert run_doubles.session.closed == 1
 
 
+@pytest.mark.parametrize("signal", list(EmergencySignal))
+def test_run_daily_shortlist_keeps_chrome_open_on_signal(
+    run_doubles: RunDoubles, signal: EmergencySignal
+) -> None:
+    error = emergency_stop_error(signal)
+    run_doubles.error = error
+
+    with pytest.raises(DomainError) as raised:
+        asyncio.run(composition.run_daily_shortlist())
+
+    assert raised.value is error
+    assert run_doubles.session.opened == 1
+    assert run_doubles.session.kept_open == 1
+    assert run_doubles.session.closed == 0
+
+
+def test_run_daily_shortlist_closes_chrome_on_locked(run_doubles: RunDoubles) -> None:
+    with pytest.raises(DomainError) as locked:
+        ensure_not_locked(True)
+    run_doubles.error = locked.value
+
+    with pytest.raises(DomainError):
+        asyncio.run(composition.run_daily_shortlist())
+
+    assert run_doubles.session.kept_open == 0
+    assert run_doubles.session.closed == 1
+
+
+def test_run_daily_shortlist_closes_chrome_on_other_domain_error(
+    run_doubles: RunDoubles,
+) -> None:
+    run_doubles.error = DomainError(
+        kind=ErrorKind.VALIDATION,
+        code="entity.field.bad",
+        message="otro",
+        entity="entity",
+        field="field",
+    )
+
+    with pytest.raises(DomainError):
+        asyncio.run(composition.run_daily_shortlist())
+
+    assert run_doubles.session.kept_open == 0
+    assert run_doubles.session.closed == 1
+
+
+def test_keep_open_failure_keeps_signal_error_with_note(
+    run_doubles: RunDoubles,
+) -> None:
+    error = emergency_stop_error(EmergencySignal.CAPTCHA)
+    run_doubles.error = error
+
+    async def failing_keep_open() -> None:
+        run_doubles.session.kept_open += 1
+        raise OSError("detalle-interno")
+
+    run_doubles.session.keep_open = failing_keep_open  # type: ignore[method-assign]
+
+    with pytest.raises(DomainError) as raised:
+        asyncio.run(composition.run_daily_shortlist())
+
+    assert raised.value is error
+    assert any("OSError" in note for note in raised.value.__notes__)
+    assert not any("detalle-interno" in note for note in raised.value.__notes__)
+    assert run_doubles.session.kept_open == 1
+    assert run_doubles.session.closed == 0
+
+
 def test_run_daily_shortlist_does_not_open_chrome_without_requirements(
     run_doubles: RunDoubles, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -736,6 +839,23 @@ def test_describe_error_shows_own_code_and_message() -> None:
         assert text.startswith(f"{error.reason}:")
         assert str(error) in text
         assert "Traceback" not in text
+
+
+def test_describe_error_adds_recovery_to_signal_stops() -> None:
+    for signal in EmergencySignal:
+        error = emergency_stop_error(signal)
+
+        text = composition.describe_error(error)
+
+        assert text.startswith(f"run.emergency_stop.{signal.value}: {error.message}")
+        assert str(composition.EMERGENCY_LOCK_FILE) in text
+        assert "data/emergency-stop.lock" in text
+        assert composition.SIGNAL_RECOVERY_TEXT in text
+
+    with pytest.raises(DomainError) as locked:
+        ensure_not_locked(True)
+    text = composition.describe_error(locked.value)
+    assert text == f"run.emergency_stop.locked: {locked.value.message}"
 
 
 def test_describe_error_hides_technical_details() -> None:

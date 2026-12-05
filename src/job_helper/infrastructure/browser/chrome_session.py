@@ -199,6 +199,26 @@ class ChromeSession:
         if first_error is not None:
             raise first_error
 
+    async def keep_open(self) -> None:
+        # Suelta Playwright y deja Chrome vivo para que la persona resuelva la verificación.
+        playwright = self._playwright
+        self._browser = self._playwright = self._process = None
+        self._page = None
+        self._port = None
+        first_error: Exception | None = None
+        if playwright is not None:
+            try:
+                await playwright.stop()
+            except Exception as error:  # noqa: BLE001 - se borra el fichero y se relanza el fallo
+                first_error = error
+        try:
+            self._port_file.unlink(missing_ok=True)
+        except Exception as error:  # noqa: BLE001 - igual que el paso anterior
+            if first_error is None:
+                first_error = error
+        if first_error is not None:
+            raise first_error
+
     def _stop_process(self, process: ChromeProcess) -> None:
         process.terminate()
         try:

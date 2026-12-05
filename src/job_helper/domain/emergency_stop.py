@@ -14,6 +14,19 @@ class EmergencySignal(StrEnum):
     SESSION_CLOSED = "session_closed"
 
 
+class SignalOrigin(StrEnum):
+    URL = "url"
+    TITLE = "title"
+    IFRAME = "iframe"
+
+
+@dataclass(frozen=True, slots=True)
+class EmergencyDetection:
+    signal: EmergencySignal
+    mark: str
+    origin: SignalOrigin
+
+
 @dataclass(frozen=True, slots=True)
 class EmergencyLock:
     signal: EmergencySignal

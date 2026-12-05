@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from job_helper.domain.emergency_stop import EmergencySignal
+from job_helper.domain.emergency_stop import EmergencySignal, SignalOrigin
 
 
 class PageKind(StrEnum):
@@ -51,5 +51,7 @@ class RunLog:
     pages: tuple[PageVisit, ...]
     paused_seconds: float
     signal: EmergencySignal | None
+    signal_mark: str | None
+    signal_origin: SignalOrigin | None
     result: RunResult
     error: str | None

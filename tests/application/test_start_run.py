@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -6,7 +7,11 @@ import pytest
 from job_helper.application.run_log import PageKind, RunResult
 from job_helper.application.start_run import StartRun, make_start_run
 from job_helper.domain.criteria import DailyLimits
-from job_helper.domain.emergency_stop import EmergencySignal
+from job_helper.domain.emergency_stop import (
+    EmergencyDetection,
+    EmergencySignal,
+    SignalOrigin,
+)
 from job_helper.domain.errors import domain_error
 from job_helper.domain.volume_budget import VolumeBudget
 from job_helper.shared.errors import DomainError
@@ -79,6 +84,7 @@ def test_completed_run_logs_pages_times_and_limits():
     assert log.run_id == run.run_id
     assert log.result is RunResult.COMPLETED
     assert log.signal is None
+    assert (log.signal_mark, log.signal_origin) == (None, None)
     assert log.error is None
     assert (
         log.limits.max_searches,
@@ -114,13 +120,19 @@ def test_limits_reflect_configured_values_below_caps():
     assert limits.max_profiles_visited == 1
 
 
+def detection(
+    signal=EmergencySignal.CAPTCHA, mark="captcha", origin=SignalOrigin.IFRAME
+):
+    return EmergencyDetection(signal, mark, origin)
+
+
 @pytest.mark.parametrize("signal", list(EmergencySignal))
 def test_signal_stops_run_locks_and_logs(signal):
     start_run, command, store, writer = build()
 
     with pytest.raises(DomainError) as raised, start_run(command) as run:
         run.page_visited(PageKind.SEARCH)
-        run.check_signal(signal)
+        run.check_signal(detection(signal))
         pytest.fail("la ejecución debía parar")
 
     assert raised.value.code == f"run.emergency_stop.{signal.value}"
@@ -133,6 +145,22 @@ def test_signal_stops_run_locks_and_logs(signal):
     assert log.signal is signal
     assert log.error is None
     assert [p.kind for p in log.pages] == [PageKind.SEARCH]
+
+
+def test_stopped_log_keeps_signal_mark_and_origin():
+    start_run, command, store, writer = build()
+
+    with pytest.raises(DomainError), start_run(command) as run:
+        run.check_signal(
+            detection(EmergencySignal.CAPTCHA, "arkoselabs", SignalOrigin.IFRAME)
+        )
+
+    (log,) = writer.logs
+    assert log.signal is EmergencySignal.CAPTCHA
+    assert log.signal_mark == "arkoselabs"
+    assert log.signal_origin is SignalOrigin.IFRAME
+    (lock,) = store.locks
+    assert {f.name for f in fields(lock)} == {"signal", "detected_at", "run_id"}
 
 
 def test_no_signal_does_not_stop():
@@ -159,6 +187,8 @@ def test_locked_run_does_not_start_and_logs():
     assert log.result is RunResult.LOCKED
     assert log.pages == ()
     assert log.signal is None
+    assert log.signal_mark is None
+    assert log.signal_origin is None
     assert log.error is None
     assert (log.counts.searches, log.counts.offers_opened) == (0, 0)
     assert log.duration_seconds == 0
@@ -183,7 +213,7 @@ def test_lock_write_failure_still_stops():
     start_run, command, _, writer = build(lock_store=store)
 
     with pytest.raises(DomainError) as raised, start_run(command) as run:
-        run.check_signal(EmergencySignal.CAPTCHA)
+        run.check_signal(detection(EmergencySignal.CAPTCHA))
 
     assert raised.value.code == "run.emergency_stop.captcha"
     assert raised.value.__cause__ is failure
@@ -199,13 +229,13 @@ def test_run_refuses_to_continue_after_stop():
 
     with pytest.raises(DomainError), start_run(command) as run:
         with pytest.raises(DomainError) as first:
-            run.check_signal(EmergencySignal.UNUSUAL_ACTIVITY)
+            run.check_signal(detection(EmergencySignal.UNUSUAL_ACTIVITY))
         assert first.value.code == "run.emergency_stop.unusual_activity"
 
         for action in (
             lambda: run.page_visited(PageKind.SEARCH),
             lambda: run.paused(1),
-            lambda: run.check_signal(EmergencySignal.CAPTCHA),
+            lambda: run.check_signal(detection(EmergencySignal.CAPTCHA)),
             lambda: run.check_signal(None),
         ):
             with pytest.raises(DomainError) as again:
@@ -224,7 +254,7 @@ def test_run_refuses_after_stop_keeps_lock_failure_as_cause():
     run = start_run(command)
 
     with pytest.raises(DomainError):
-        run.check_signal(EmergencySignal.CAPTCHA)
+        run.check_signal(detection(EmergencySignal.CAPTCHA))
     with pytest.raises(DomainError) as again:
         run.page_visited(PageKind.SEARCH)
 

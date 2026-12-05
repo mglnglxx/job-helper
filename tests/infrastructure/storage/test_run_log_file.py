@@ -12,7 +12,7 @@ from job_helper.application.run_log import (
     RunLog,
     RunResult,
 )
-from job_helper.domain.emergency_stop import EmergencySignal
+from job_helper.domain.emergency_stop import EmergencySignal, SignalOrigin
 from job_helper.infrastructure.storage.run_log_file import RunLogFile
 
 T0 = datetime(2026, 12, 4, 10, 0, 0, tzinfo=UTC)
@@ -27,6 +27,8 @@ EXPECTED_KEYS = {
     "pages",
     "paused_seconds",
     "signal",
+    "signal_mark",
+    "signal_origin",
     "result",
     "error",
 }
@@ -48,6 +50,8 @@ def make_log(run_id: str = "run-1", **overrides: object) -> RunLog:
         ),
         "paused_seconds": 3.5,
         "signal": None,
+        "signal_mark": None,
+        "signal_origin": None,
         "result": RunResult.COMPLETED,
         "error": None,
     }
@@ -80,6 +84,8 @@ def test_writes_log_with_expected_keys_and_types(tmp_path: Path) -> None:
     }
     assert data["paused_seconds"] == 3.5
     assert data["signal"] is None
+    assert data["signal_mark"] is None
+    assert data["signal_origin"] is None
     assert data["result"] == "completed"
     assert data["error"] is None
     assert [(p["kind"], p["linkedin_id"]) for p in data["pages"]] == [
@@ -102,6 +108,22 @@ def test_writes_signal_and_error(tmp_path: Path) -> None:
     assert data["signal"] == "captcha"
     assert data["result"] == "stopped"
     assert data["error"] == "OSError"
+
+
+def test_log_writes_signal_mark_and_origin(tmp_path: Path) -> None:
+    log = make_log(
+        signal=EmergencySignal.CAPTCHA,
+        signal_mark="arkoselabs",
+        signal_origin=SignalOrigin.IFRAME,
+        result=RunResult.STOPPED,
+    )
+
+    RunLogFile(tmp_path).write(log)
+
+    data = read(tmp_path)
+    assert data["signal"] == "captcha"
+    assert data["signal_mark"] == "arkoselabs"
+    assert data["signal_origin"] == "iframe"
 
 
 def test_write_creates_missing_folder(tmp_path: Path) -> None:

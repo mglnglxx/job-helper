@@ -42,6 +42,10 @@ def _to_json(log: RunLog) -> dict[str, Any]:
         ],
         "paused_seconds": log.paused_seconds,
         "signal": log.signal.value if log.signal is not None else None,
+        "signal_mark": log.signal_mark,
+        "signal_origin": (
+            log.signal_origin.value if log.signal_origin is not None else None
+        ),
         "result": log.result.value,
         "error": log.error,
     }

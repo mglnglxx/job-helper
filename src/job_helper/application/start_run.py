@@ -14,8 +14,8 @@ from job_helper.application.run_log import (
     RunResult,
 )
 from job_helper.domain.emergency_stop import (
+    EmergencyDetection,
     EmergencyLock,
-    EmergencySignal,
     emergency_stop_error,
     ensure_not_locked,
 )
@@ -56,7 +56,7 @@ class ActiveRun:
         self._clock = clock
         self._pages: list[PageVisit] = []
         self._paused_seconds = 0.0
-        self._signal: EmergencySignal | None = None
+        self._detection: EmergencyDetection | None = None
         self._lock_failure: Exception | None = None
 
     @property
@@ -77,11 +77,12 @@ class ActiveRun:
             raise ValueError("Una pausa no puede ser negativa")
         self._paused_seconds += seconds
 
-    def check_signal(self, signal: EmergencySignal | None) -> None:
+    def check_signal(self, detection: EmergencyDetection | None) -> None:
         self._raise_if_stopped()
-        if signal is None:
+        if detection is None:
             return
-        self._signal = signal
+        signal = detection.signal
+        self._detection = detection
         try:
             self._lock_store.lock(EmergencyLock(signal, self._clock(), self._run_id))
         except Exception as failure:
@@ -93,8 +94,8 @@ class ActiveRun:
         raise emergency_stop_error(signal)
 
     def _raise_if_stopped(self) -> None:
-        if self._signal is not None:
-            error = emergency_stop_error(self._signal)
+        if self._detection is not None:
+            error = emergency_stop_error(self._detection.signal)
             if self._lock_failure is not None:
                 error.__cause__ = self._lock_failure
             raise error
@@ -109,7 +110,8 @@ class ActiveRun:
         tb: TracebackType | None,
     ) -> None:
         finished_at = self._clock()
-        if self._signal is not None:
+        detection = self._detection
+        if detection is not None:
             result = RunResult.STOPPED
             error = (
                 type(self._lock_failure).__name__
@@ -134,7 +136,9 @@ class ActiveRun:
             ),
             pages=tuple(self._pages),
             paused_seconds=self._paused_seconds,
-            signal=self._signal,
+            signal=detection.signal if detection is not None else None,
+            signal_mark=detection.mark if detection is not None else None,
+            signal_origin=detection.origin if detection is not None else None,
             result=result,
             error=error,
         )
@@ -174,6 +178,8 @@ def make_start_run(
                 pages=(),
                 paused_seconds=0,
                 signal=None,
+                signal_mark=None,
+                signal_origin=None,
                 result=RunResult.LOCKED,
                 error=None,
             )
