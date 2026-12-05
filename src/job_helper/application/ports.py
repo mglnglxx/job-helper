@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Protocol
 
 from job_helper.application.run_log import RunLog
-from job_helper.domain.emergency_stop import EmergencyLock, EmergencySignal
+from job_helper.domain.emergency_stop import EmergencyDetection, EmergencyLock
 from job_helper.domain.human_typing import Keystroke
 from job_helper.domain.job_offer import JobOffer
 
@@ -69,7 +69,7 @@ class OfferDetail:
 class JobSearchPage(Protocol):
     async def open_jobs_page(self) -> None: ...
 
-    async def read_signal(self) -> EmergencySignal | None: ...
+    async def read_signal(self) -> EmergencyDetection | None: ...
 
     async def type_title(self, plan: Sequence[Keystroke]) -> None: ...
 

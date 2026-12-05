@@ -73,6 +73,7 @@ def make_search_offers(
             await search_page.scroll_results(scroll_pauses)
             for seconds in scroll_pauses:
                 run.paused(seconds)
+            run.check_signal(await search_page.read_signal())
 
             cards = await search_page.read_job_cards()
             for card in deduplicate_offers(cards, considered):
@@ -89,6 +90,7 @@ def make_search_offers(
                 seconds = reading_time(detail.description)
                 await search_page.pause(seconds)
                 run.paused(seconds)
+                run.check_signal(await search_page.read_signal())
                 offer = replace(
                     card,
                     description=detail.description,

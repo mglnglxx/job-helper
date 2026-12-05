@@ -32,7 +32,11 @@ from job_helper.domain.criteria import (
     Scoring,
     Searches,
 )
-from job_helper.domain.emergency_stop import EmergencySignal
+from job_helper.domain.emergency_stop import (
+    EmergencyDetection,
+    EmergencySignal,
+    SignalOrigin,
+)
 from job_helper.domain.job_offer import JobOffer, Modality, Seniority
 from job_helper.domain.offer_scoring import score_offer
 from job_helper.domain.profile_terms import extract_stack_terms
@@ -494,7 +498,14 @@ def test_locked_run_propagates_error_without_lists_or_marks():
     [EmergencySignal.CAPTCHA, EmergencySignal.UNUSUAL_ACTIVITY],
 )
 def test_emergency_stop_during_search_propagates_without_marks(signal):
-    page = FakeSearchPage([offer(1), offer(2)], signals=[None, None, signal])
+    page = FakeSearchPage(
+        [offer(1), offer(2)],
+        signals=[
+            None,
+            None,
+            EmergencyDetection(signal, "captcha", SignalOrigin.IFRAME),
+        ],
+    )
     state = FakeState([])
     lock_store = FakeLockStore()
     writer = FakeLogWriter()

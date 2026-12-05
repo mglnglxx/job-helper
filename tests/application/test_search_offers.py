@@ -26,7 +26,11 @@ from job_helper.domain.criteria import (
     Scoring,
     Searches,
 )
-from job_helper.domain.emergency_stop import EmergencySignal
+from job_helper.domain.emergency_stop import (
+    EmergencyDetection,
+    EmergencySignal,
+    SignalOrigin,
+)
 from job_helper.domain.human_typing import BACKSPACE
 from job_helper.domain.job_offer import JobOffer, Modality, Seniority
 from job_helper.domain.volume_budget import VolumeBudget
@@ -71,6 +75,10 @@ class SequenceClock:
         value = T0 + timedelta(seconds=self.calls)
         self.calls += 1
         return value
+
+
+def detected(signal=EmergencySignal.CAPTCHA):
+    return EmergencyDetection(signal, "captcha", SignalOrigin.IFRAME)
 
 
 def offer(n, company="Empresa"):
@@ -261,11 +269,13 @@ def test_offer_opening_follows_the_planned_steps_in_order(monkeypatch):
         "read_signal",
         "pause",
         "scroll_results",
+        "read_signal",
         "read_job_cards",
         "open_offer",
         "read_signal",
         "read_offer_detail",
         "pause",
+        "read_signal",
     ]
     assert texts == ["Descripcion uno"]
     assert page.pauses[-1] == READING_SECONDS
@@ -287,7 +297,7 @@ def test_search_without_location_does_not_type_location():
 
 
 def test_signal_after_jobs_page_stops_without_typing_or_clicking():
-    page = FakeSearchPage(signals=[EmergencySignal.CAPTCHA])
+    page = FakeSearchPage(signals=[detected(EmergencySignal.CAPTCHA)])
     search, command, run, store, writer = build(page)
 
     with pytest.raises(DomainError) as raised:
@@ -306,7 +316,7 @@ def test_signal_after_jobs_page_stops_without_typing_or_clicking():
 
 def test_signal_after_results_stops_without_pause_scroll_cards_or_next_search():
     page = FakeSearchPage(
-        cards=[(offer(1),)], signals=[None, EmergencySignal.UNUSUAL_ACTIVITY]
+        cards=[(offer(1),)], signals=[None, detected(EmergencySignal.UNUSUAL_ACTIVITY)]
     )
     searches = Searches((TITLE_A, TITLE_B), (CITY_X,), ())
     search, command, run, store, writer = build(page, searches=searches)
@@ -325,6 +335,48 @@ def test_signal_after_results_stops_without_pause_scroll_cards_or_next_search():
     (log,) = writer.logs
     assert log.result is RunResult.STOPPED
     assert [p.kind for p in log.pages] == [PageKind.OTHER, PageKind.SEARCH]
+
+
+def test_signal_after_scroll_stops_before_reading_cards():
+    page = FakeSearchPage(
+        cards=[(offer(1),)], signals=[None, None, detected(EmergencySignal.CAPTCHA)]
+    )
+    search, command, run, store, writer = build(page)
+
+    with pytest.raises(DomainError) as raised:
+        execute(search, command, run)
+
+    assert raised.value.code == "run.emergency_stop.captcha"
+    assert page.calls[-2:] == ["scroll_results", "read_signal"]
+    assert "read_job_cards" not in page.calls
+    assert page.opened == []
+    (lock,) = store.locks
+    assert lock.signal is EmergencySignal.CAPTCHA
+    (log,) = writer.logs
+    assert log.result is RunResult.STOPPED
+    assert log.signal_mark == "captcha"
+    assert log.signal_origin is SignalOrigin.IFRAME
+
+
+def test_signal_after_reading_pause_stops_before_using_offer(monkeypatch):
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2))],
+        signals=[None, None, None, None, detected()],
+        details={"1": OfferDetail("Descripcion uno"), "2": OfferDetail("dos")},
+    )
+    search, command, run, store, writer = build(page)
+
+    with pytest.raises(DomainError) as raised:
+        execute(search, command, run)
+
+    assert raised.value.code == "run.emergency_stop.captcha"
+    assert page.calls[-3:] == ["read_offer_detail", "pause", "read_signal"]
+    assert page.opened == ["1"]
+    (lock,) = store.locks
+    assert lock.signal is EmergencySignal.CAPTCHA
+    (log,) = writer.logs
+    assert log.result is RunResult.STOPPED
+    assert log.signal is EmergencySignal.CAPTCHA
 
 
 def test_log_has_other_search_and_offer_pages_and_all_pauses():
@@ -606,7 +658,7 @@ def test_offer_carries_company_data_from_detail():
 def test_signal_on_offer_stops_without_reading_or_opening_more():
     page = FakeSearchPage(
         cards=[(offer(1), offer(2))],
-        signals=[None, None, EmergencySignal.CAPTCHA],
+        signals=[None, None, None, detected()],
     )
     searches = Searches((TITLE_A, TITLE_B), (), ())
     search, command, run, store, writer = build(page, searches=searches)

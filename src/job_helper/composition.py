@@ -27,6 +27,7 @@ from job_helper.application.search_offers import (
     make_search_offers,
 )
 from job_helper.application.start_run import ActiveRun, StartRun, make_start_run
+from job_helper.domain.emergency_stop import EmergencySignal
 from job_helper.domain.offer_state import OfferStatus
 from job_helper.infrastructure.ai.mem0_memory import (
     Mem0SemanticMemory,
@@ -61,6 +62,10 @@ CHROME_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 CHROME_PROFILE_DIR = Path(".job-helper/chrome-profile")
 CHROME_PORT_FILE = Path("data/chrome-port")
 EMERGENCY_LOCK_FILE = Path("data/emergency-stop.lock")
+SIGNAL_RECOVERY_TEXT = (
+    "La verificación puede ser invisible. Usa la ventana de Chrome que sigue abierta; "
+    f"después cierra Chrome, borra {EMERGENCY_LOCK_FILE} y vuelve a ejecutar la celda."
+)
 RUN_LOG_DIR = Path("data/runs")
 PROFILE_FILE = Path("profile.md")
 CRITERIA_FILE = Path("criteria.yaml")
@@ -192,7 +197,18 @@ def find_missing_requirements() -> tuple[str, ...]:
     return tuple(missing)
 
 
+_SIGNAL_STOP_CODES = frozenset(
+    f"run.emergency_stop.{signal.value}" for signal in EmergencySignal
+)
+
+
+def _is_signal_stop(error: BaseException) -> bool:
+    return isinstance(error, DomainError) and error.code in _SIGNAL_STOP_CODES
+
+
 def describe_error(error: Exception) -> str:
+    if _is_signal_stop(error):
+        return f"{error.code}: {error.message} {SIGNAL_RECOVERY_TEXT}"
     if isinstance(error, DomainError):
         return f"{error.code}: {error.message}"
     if isinstance(
@@ -227,8 +243,24 @@ async def run_daily_shortlist() -> DailyShortlist:
     if missing:
         raise NotebookError("missing_requirements", missing)
     criteria = load_criteria(CRITERIA_FILE)
-    async with chrome_session() as session:
+    session = chrome_session()
+    await session.open()
+    keep_chrome = False
+    try:
         return await build_daily_shortlist(session.page)(BuildDailyShortlist(criteria))
+    except DomainError as error:
+        keep_chrome = _is_signal_stop(error)
+        if keep_chrome:
+            try:
+                await session.keep_open()
+            except Exception as release_error:  # noqa: BLE001
+                error.add_note(
+                    f"No se pudo soltar Chrome: {type(release_error).__name__}"
+                )
+        raise
+    finally:
+        if not keep_chrome:
+            await session.close()
 
 
 def _offer_lines(position: int, shortlisted: ShortlistedOffer) -> list[str]:

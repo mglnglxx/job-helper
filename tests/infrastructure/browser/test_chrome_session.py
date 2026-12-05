@@ -447,3 +447,54 @@ def test_error_message_keeps_paths_as_received(tmp_path):
         run(rig.session().open())
 
     assert "relative/chrome" in str(error.value)
+
+
+def test_keep_open_stops_playwright_without_closing_chrome(tmp_path):
+    rig = Rig(tmp_path)
+    session = rig.session()
+    run(session.open())
+
+    run(session.keep_open())
+
+    assert rig.log == ["playwright.stop"]
+    assert rig.playwright.stopped
+    assert rig.process.calls == []
+    assert not rig.port_file.exists()
+    with pytest.raises(RuntimeError):
+        _ = session.port
+
+    run(session.keep_open())
+    run(session.close())
+
+    assert rig.log == ["playwright.stop"]
+    assert rig.process.calls == []
+
+
+def test_keep_open_without_session_does_nothing(tmp_path):
+    rig = Rig(tmp_path)
+    session = rig.session()
+
+    run(session.keep_open())
+
+    assert rig.log == []
+    assert rig.process.calls == []
+    assert not rig.port_file.exists()
+
+
+def test_keep_open_reraises_first_failure_after_all_steps(tmp_path):
+    failure = OSError("stop")
+    rig = Rig(tmp_path, fail_playwright_stop=failure)
+    session = rig.session()
+    run(session.open())
+
+    with pytest.raises(OSError) as error:
+        run(session.keep_open())
+
+    assert error.value is failure
+    assert rig.log == ["playwright.stop"]
+    assert rig.process.calls == []
+    assert not rig.port_file.exists()
+
+    run(session.close())
+
+    assert rig.process.calls == []

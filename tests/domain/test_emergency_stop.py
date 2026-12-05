@@ -1,7 +1,9 @@
 import pytest
 
 from job_helper.domain.emergency_stop import (
+    EmergencyDetection,
     EmergencySignal,
+    SignalOrigin,
     emergency_stop_error,
     ensure_not_locked,
 )
@@ -35,3 +37,19 @@ def test_signal_values():
         "unusual_activity",
         "session_closed",
     }
+
+
+def test_origin_values():
+    assert {o.value for o in SignalOrigin} == {"url", "title", "iframe"}
+
+
+def test_detection_is_immutable_with_closed_values():
+    detection = EmergencyDetection(
+        EmergencySignal.CAPTCHA, "arkoselabs", SignalOrigin.IFRAME
+    )
+
+    assert detection.signal is EmergencySignal.CAPTCHA
+    assert detection.mark == "arkoselabs"
+    assert detection.origin is SignalOrigin.IFRAME
+    with pytest.raises(AttributeError):
+        detection.mark = "otra"  # type: ignore[misc]

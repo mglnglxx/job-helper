@@ -7,7 +7,7 @@ from playwright.async_api import Locator, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from job_helper.application.ports import OfferDetail
-from job_helper.domain.emergency_stop import EmergencySignal
+from job_helper.domain.emergency_stop import EmergencyDetection
 from job_helper.domain.human_typing import BACKSPACE, Keystroke
 from job_helper.domain.job_offer import JobOffer
 from job_helper.infrastructure.browser.emergency_signals import read_emergency_signal
@@ -75,7 +75,7 @@ class LinkedInJobSearch:
     async def open_jobs_page(self) -> None:
         await self._page.goto(JOBS_URL)
 
-    async def read_signal(self) -> EmergencySignal | None:
+    async def read_signal(self) -> EmergencyDetection | None:
         return await read_emergency_signal(self._page)
 
     async def type_title(self, plan: Sequence[Keystroke]) -> None:
