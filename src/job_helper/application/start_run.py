@@ -11,6 +11,7 @@ from job_helper.application.run_log import (
     RunCounts,
     RunLimits,
     RunLog,
+    RunNotice,
     RunResult,
 )
 from job_helper.domain.emergency_stop import (
@@ -56,6 +57,7 @@ class ActiveRun:
         self._clock = clock
         self._pages: list[PageVisit] = []
         self._paused_seconds = 0.0
+        self._notices: list[RunNotice] = []
         self._detection: EmergencyDetection | None = None
         self._lock_failure: Exception | None = None
 
@@ -76,6 +78,10 @@ class ActiveRun:
         if seconds < 0:
             raise ValueError("Una pausa no puede ser negativa")
         self._paused_seconds += seconds
+
+    def notice(self, notice: RunNotice) -> None:
+        self._raise_if_stopped()
+        self._notices.append(notice)
 
     def check_signal(self, detection: EmergencyDetection | None) -> None:
         self._raise_if_stopped()
@@ -139,6 +145,7 @@ class ActiveRun:
             signal=detection.signal if detection is not None else None,
             signal_mark=detection.mark if detection is not None else None,
             signal_origin=detection.origin if detection is not None else None,
+            notices=tuple(self._notices),
             result=result,
             error=error,
         )
@@ -180,6 +187,7 @@ def make_start_run(
                 signal=None,
                 signal_mark=None,
                 signal_origin=None,
+                notices=(),
                 result=RunResult.LOCKED,
                 error=None,
             )

@@ -46,6 +46,7 @@ def _to_json(log: RunLog) -> dict[str, Any]:
         "signal_origin": (
             log.signal_origin.value if log.signal_origin is not None else None
         ),
+        "notices": [notice.value for notice in log.notices],
         "result": log.result.value,
         "error": log.error,
     }

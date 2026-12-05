@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from html.parser import HTMLParser
 
 from job_helper.application.ports import OfferDetail
 from job_helper.domain.text_matching import contains_term
 
-# Encabezados por ajustar cuando llegue la navegación real.
-DESCRIPTION_HEADINGS = ("About the job", "Acerca del empleo")
+DESCRIPTION_BOX_TESTID = "expandable-text-box"
+COMPANY_KEY_PREFIX = "JobDetails_AboutTheCompany_"
 HIRING_TEAM_HEADINGS = ("Meet the hiring team", "Conoce al equipo de contratación")
-# Datos de empresa por ajustar cuando llegue la navegación real.
 VERIFIED_LABELS = ("Verified", "verificada")
 STAFFING_LABELS = ("Staffing and Recruiting", "agencia de selección", "consultora")
 REPOST_LABELS = ("Reposted", "republicada")
@@ -44,7 +44,14 @@ _INLINE_TAGS = frozenset(
 
 
 class _Node:
-    def __init__(self, tag: str, hidden: bool, parent: _Node | None) -> None:
+    def __init__(
+        self,
+        tag: str,
+        hidden: bool,
+        parent: _Node | None,
+        attributes: dict[str, str | None] | None = None,
+    ) -> None:
+        self.attributes = attributes or {}
         self.tag = tag
         self.hidden = hidden
         self.parent = parent
@@ -75,7 +82,7 @@ class _TreeBuilder(HTMLParser):
             or "hidden" in attributes
             or (attributes.get("aria-hidden") or "").strip().lower() == "true"
         )
-        node = _Node(tag, hides, self._current)
+        node = _Node(tag, hides, self._current, attributes)
         self._current.children.append(node)
         self._current = node
 
@@ -99,26 +106,62 @@ def parse_job_detail(html: str) -> OfferDetail:
     builder = _TreeBuilder()
     builder.feed(html)
     builder.close()
-    description_blocks = _blocks_after_heading(builder.root, DESCRIPTION_HEADINGS)
+    description_box = _find_first(
+        builder.root,
+        lambda n: n.attributes.get("data-testid") == DESCRIPTION_BOX_TESTID,
+    )
+    description_blocks: list[str] = []
+    if description_box is not None:
+        buffer: list[str] = []
+        _collect_blocks(description_box, description_blocks, buffer)
+        _flush(description_blocks, buffer)
     hiring_contact = _first_fragment_after_heading(builder.root, HIRING_TEAM_HEADINGS)
-    company_text = _company_text(builder.root)
+    company_box = _find_first(
+        builder.root,
+        lambda n: (n.attributes.get("componentkey") or "").startswith(
+            COMPANY_KEY_PREFIX
+        ),
+    )
+    company_text = _node_blocks(company_box) if company_box is not None else []
+    outside_text = _outside_text(builder.root, description_box)
     return OfferDetail(
         description="\n".join(description_blocks),
         employee_range=_employee_range(company_text),
         founded_year=_founded_year(company_text),
         verified_page=_has_label(company_text, VERIFIED_LABELS),
         staffing_agency_or_consultancy=_has_label(company_text, STAFFING_LABELS),
-        repost=_has_label(company_text, REPOST_LABELS),
+        repost=_has_label(outside_text, REPOST_LABELS),
         hiring_contact=hiring_contact,
     )
 
 
-def _company_text(root: _Node) -> list[str]:
+def _find_first(node: _Node, matches: Callable[[_Node], bool]) -> _Node | None:
+    for child in node.children:
+        if isinstance(child, str):
+            continue
+        if matches(child):
+            return child
+        found = _find_first(child, matches)
+        if found is not None:
+            return found
+    return None
+
+
+def _node_blocks(node: _Node) -> list[str]:
+    blocks: list[str] = []
+    buffer: list[str] = []
+    _collect_blocks(node, blocks, buffer)
+    _flush(blocks, buffer)
+    return blocks
+
+
+def _outside_text(root: _Node, description_box: _Node | None) -> list[str]:
     skipped: list[_Node] = []
-    for headings in (DESCRIPTION_HEADINGS, HIRING_TEAM_HEADINGS):
-        heading = _find_heading(root, {name.casefold() for name in headings})
-        if heading is not None and heading.parent is not None:
-            skipped.append(heading.parent)
+    if description_box is not None:
+        skipped.append(description_box)
+    heading = _find_heading(root, {name.casefold() for name in HIRING_TEAM_HEADINGS})
+    if heading is not None and heading.parent is not None:
+        skipped.append(heading.parent)
     blocks: list[str] = []
     buffer: list[str] = []
     _collect_outside(root, skipped, blocks, buffer)
@@ -172,21 +215,6 @@ def _founded_year(blocks: list[str]) -> int | None:
 
 def _has_label(blocks: list[str], labels: tuple[str, ...]) -> bool:
     return any(contains_term(block, label) for block in blocks for label in labels)
-
-
-def _blocks_after_heading(root: _Node, headings: tuple[str, ...]) -> list[str]:
-    names = {heading.casefold() for heading in headings}
-    heading = _find_heading(root, names)
-    if heading is None or heading.parent is None:
-        return []
-    section = heading.parent
-    after = section.children[section.children.index(heading) + 1 :]
-    blocks: list[str] = []
-    buffer: list[str] = []
-    for child in after:
-        _collect_blocks(child, blocks, buffer)
-    _flush(blocks, buffer)
-    return blocks
 
 
 def _first_fragment_after_heading(root: _Node, headings: tuple[str, ...]) -> str | None:

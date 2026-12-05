@@ -399,13 +399,19 @@ class FakeSearchPage:
         self.reads += 1
         return self.signals[index] if index < len(self.signals) else None
 
-    async def type_title(self, plan):
+    def check_locations(self, locations):
         pass
 
-    async def type_location(self, plan):
+    async def type_query(self, plan):
         pass
 
     async def submit_search(self):
+        pass
+
+    async def pick_location(self, location, plan):
+        pass
+
+    async def filter_last_24_hours(self):
         pass
 
     async def pause(self, seconds):

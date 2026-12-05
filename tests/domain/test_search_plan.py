@@ -15,20 +15,20 @@ def searches(titles, locations=()):
 def test_pairs_follow_title_then_location_order():
     plan = plan_searches(searches(["a", "b"], ["x", "y"]), budget(3))
     assert plan == (
-        SearchQuery("a", "x"),
-        SearchQuery("a", "y"),
-        SearchQuery("b", "x"),
+        SearchQuery("a", "x", "a"),
+        SearchQuery("a", "y", "a"),
+        SearchQuery("b", "x", "b"),
     )
 
 
 def test_without_locations_one_search_per_title():
     plan = plan_searches(searches(["a", "b"]), budget())
-    assert plan == (SearchQuery("a", None), SearchQuery("b", None))
+    assert plan == (SearchQuery("a", None, "a"), SearchQuery("b", None, "b"))
 
 
 def test_plan_is_cut_to_remaining_searches():
     plan = plan_searches(searches(["a", "b"], ["x", "y"]), budget(3, done=1))
-    assert plan == (SearchQuery("a", "x"), SearchQuery("a", "y"))
+    assert plan == (SearchQuery("a", "x", "a"), SearchQuery("a", "y", "a"))
 
 
 def test_plan_is_cut_to_the_cap_of_the_budget():
@@ -46,6 +46,36 @@ def test_without_titles_gives_empty_plan():
     assert plan_searches(searches([], ["x"]), budget()) == ()
 
 
-def test_modality_does_not_change_the_plan():
+def test_modality_does_not_change_the_pairs():
     with_modality = Searches(("a",), ("x",), (Modality.REMOTE,))
-    assert plan_searches(with_modality, budget()) == (SearchQuery("a", "x"),)
+    plan = plan_searches(with_modality, budget())
+    assert [(q.title, q.location) for q in plan] == [("a", "x")]
+
+
+def test_query_text_is_title_followed_by_modalities_joined_with_or():
+    both = Searches(("Backend Developer",), (), (Modality.REMOTE, Modality.HYBRID))
+    (query,) = plan_searches(both, budget())
+    assert query.text == "Backend Developer remote or hybrid"
+
+    all_three = Searches(
+        ("a",), (), (Modality.ON_SITE, Modality.REMOTE, Modality.HYBRID)
+    )
+    (query,) = plan_searches(all_three, budget())
+    assert query.text == "a on-site or remote or hybrid"
+
+
+def test_query_text_without_modality_is_the_title():
+    (query,) = plan_searches(searches(["Backend Developer"]), budget())
+    assert query.text == "Backend Developer"
+
+
+def test_query_text_does_not_repeat_modalities():
+    repeated = Searches(("a",), (), (Modality.REMOTE, Modality.REMOTE, Modality.HYBRID))
+    (query,) = plan_searches(repeated, budget())
+    assert query.text == "a remote or hybrid"
+
+
+def test_query_text_is_the_same_for_every_location():
+    with_modality = Searches(("a",), ("x", "y"), (Modality.REMOTE,))
+    plan = plan_searches(with_modality, budget())
+    assert [q.text for q in plan] == ["a remote", "a remote"]

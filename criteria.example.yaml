@@ -1,14 +1,14 @@
-# Búsquedas que lanza job-helper en LinkedIn. Solo busca ofertas de las últimas 24 horas, así que no hay campo de antigüedad de la oferta.
+# Búsquedas que lanza job-helper en LinkedIn. Cada búsqueda aplica el filtro de fecha de las últimas 24 horas, así que no hay campo de antigüedad de la oferta.
 searches:
   # Puestos que se buscan, uno por búsqueda.
   titles:
     - Backend Developer
     - Backend Engineer
     - Python Developer
-  # Ubicaciones donde se buscan las ofertas.
+  # Ubicaciones donde se buscan las ofertas. Solo valen las que conoce job-helper: Unión Europea, España, Polonia, Madrid y Madrid y alrededores.
   locations:
     - España
-  # Modalidad de la búsqueda: remote, hybrid u on_site. Admite un valor suelto o una lista.
+  # Modalidad de la búsqueda: remote, hybrid u on_site. Admite un valor suelto o una lista. Se añade en texto al puesto que se busca.
   modality:
     - remote
 

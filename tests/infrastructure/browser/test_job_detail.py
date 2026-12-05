@@ -22,7 +22,8 @@ def test_detail_reads_description_and_first_hiring_contact():
 
 def test_detail_without_hiring_team_has_no_contact():
     html = (
-        "<main><section><h2>About the job</h2><p>Texto de prueba</p></section></main>"
+        '<main><section><h2>About the job</h2><div data-testid="expandable-text-box">'
+        "<p>Texto de prueba</p></div></section></main>"
     )
 
     detail = parse_job_detail(html)
@@ -55,7 +56,8 @@ def test_hiring_contact_ignores_attributes():
 
 def test_spanish_headings_are_read():
     html = (
-        "<main><section><h2>Acerca del empleo</h2><p>Descripción de prueba</p>"
+        "<main><section><h2>Acerca del empleo</h2>"
+        '<div data-testid="expandable-text-box"><p>Descripción de prueba</p></div>'
         "</section><section><h2>Conoce al equipo de contratación</h2>"
         "<div><span>Luis Inventado</span></div></section></main>"
     )
@@ -66,13 +68,26 @@ def test_spanish_headings_are_read():
     assert detail.hiring_contact == "Luis Inventado"
 
 
-def test_headings_ignore_case_and_spacing():
-    html = "<section><h2>  ABOUT   the JOB </h2><p>Texto</p></section>"
+def test_description_is_the_first_text_box_without_headings():
+    html = (
+        '<main><div data-testid="expandable-text-box"><p>Primera</p></div>'
+        '<div data-testid="expandable-text-box"><p>Segunda</p></div></main>'
+    )
+
+    assert parse_job_detail(html).description == "Primera"
+
+
+def test_text_box_is_found_by_test_id_not_by_class_or_auto_key():
+    html = (
+        '<main><div class="expandable-text-box" componentkey="auto-component-1">'
+        "<p>Ruido</p></div>"
+        '<div class="zz" data-testid="expandable-text-box"><p>Texto</p></div></main>'
+    )
 
     assert parse_job_detail(html).description == "Texto"
 
 
-def test_page_without_headings_is_empty():
+def test_page_without_text_box_is_empty():
     detail = parse_job_detail("<main><p>Nada que leer</p></main>")
 
     assert detail == OfferDetail(description="", hiring_contact=None)
@@ -118,7 +133,9 @@ def test_company_data_in_english_and_spanish(name):
     ],
 )
 def test_company_data_employee_range_forms(text, expected):
-    detail = parse_job_detail(f"<main><p>{text}</p></main>")
+    detail = parse_job_detail(
+        f'<main><div componentkey="JobDetails_AboutTheCompany_1"><p>{text}</p></div></main>'
+    )
 
     assert detail.employee_range == expected
 
@@ -136,7 +153,8 @@ def test_company_data_absent_gives_none_and_false():
 def test_company_data_absent_when_only_in_description_or_hiring_section():
     html = (
         "<main><section><h2>About the job</h2>"
-        "<p>51-200 employees. Founded 2015. Verified. Reposted. Consultora</p>"
+        '<div data-testid="expandable-text-box">'
+        "<p>51-200 employees. Founded 2015. Verified. Reposted. Consultora</p></div>"
         "</section><section><h2>Meet the hiring team</h2>"
         "<div><p>Ana Inventada</p><p>Staffing and Recruiting 120 employees</p></div>"
         "</section></main>"
@@ -149,3 +167,49 @@ def test_company_data_absent_when_only_in_description_or_hiring_section():
     assert detail.verified_page is False
     assert detail.staffing_agency_or_consultancy is False
     assert detail.repost is False
+
+
+def test_company_data_outside_the_company_block_is_ignored():
+    html = (
+        "<main><p>51-200 employees. Founded 2015. Verified. Consultora</p>"
+        '<div componentkey="JobDetails_AboutTheCompany_9"><p>Sin datos</p></div></main>'
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.employee_range is None
+    assert detail.founded_year is None
+    assert detail.verified_page is False
+    assert detail.staffing_agency_or_consultancy is False
+
+
+def test_company_block_is_found_by_key_prefix_not_by_auto_key():
+    html = (
+        '<main><div componentkey="auto-component-1"><p>51-200 employees</p></div>'
+        '<div componentkey="JobDetails_AboutTheCompany_77"><p>120 employees</p></div>'
+        "</main>"
+    )
+
+    assert parse_job_detail(html).employee_range == (120, 120)
+
+
+def test_repost_is_read_outside_description_and_hiring_section():
+    html = (
+        "<main><p>Reposted 2 days ago</p>"
+        '<div data-testid="expandable-text-box"><p>Texto</p></div></main>'
+    )
+
+    assert parse_job_detail(html).repost is True
+
+
+@pytest.mark.parametrize(
+    "name", ["job_detail_company_en.html", "job_detail_company_es.html"]
+)
+def test_description_and_company_are_read_by_new_anchors(name):
+    detail = read(name)
+
+    assert detail.description == "Construimos servicios internos de prueba."
+    assert detail.employee_range == (51, 200)
+    assert detail.founded_year == 2015
+    assert detail.verified_page is True
+    assert detail.staffing_agency_or_consultancy is True

@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 
 from job_helper.application.ports import JobSearchPage
-from job_helper.application.run_log import PageKind
+from job_helper.application.run_log import PageKind, RunNotice
 from job_helper.application.start_run import ActiveRun
 from job_helper.domain.criteria import Criteria
 from job_helper.domain.deduplication import deduplicate_offers
@@ -47,7 +47,13 @@ def make_search_offers(
         criteria = command.criteria
         considered = set(command.seen_ids)
         offers: list[JobOffer] = []
-        for query in plan_searches(criteria.searches, budget):
+        queries = plan_searches(criteria.searches, budget)
+        locations = tuple(
+            dict.fromkeys(q.location for q in queries if q.location is not None)
+        )
+        if locations:
+            search_page.check_locations(locations)
+        for query in queries:
             if budget.offers_limit_reached:
                 break
             await search_page.open_jobs_page()
@@ -55,17 +61,24 @@ def make_search_offers(
             run.check_signal(await search_page.read_signal())
             await pause()
 
-            title_plan = typing_plan(query.title, rng)
-            await search_page.type_title(title_plan)
-            record_plan_pauses(title_plan)
-            if query.location is not None:
-                location_plan = typing_plan(query.location, rng)
-                await search_page.type_location(location_plan)
-                record_plan_pauses(location_plan)
+            query_plan = typing_plan(query.text, rng)
+            await search_page.type_query(query_plan)
+            record_plan_pauses(query_plan)
 
             await search_page.submit_search()
             budget = budget.record_search()
             run.page_visited(PageKind.SEARCH)
+            run.check_signal(await search_page.read_signal())
+            await pause()
+
+            if query.location is not None:
+                location_plan = typing_plan(query.location, rng)
+                await search_page.pick_location(query.location, location_plan)
+                record_plan_pauses(location_plan)
+                run.check_signal(await search_page.read_signal())
+                await pause()
+
+            await search_page.filter_last_24_hours()
             run.check_signal(await search_page.read_signal())
             await pause()
 
@@ -76,6 +89,9 @@ def make_search_offers(
             run.check_signal(await search_page.read_signal())
 
             cards = await search_page.read_job_cards()
+            if not cards:
+                run.notice(RunNotice.ZERO_CARDS)
+                continue
             for card in deduplicate_offers(cards, considered):
                 if budget.offers_limit_reached:
                     break

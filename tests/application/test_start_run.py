@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from job_helper.application.run_log import PageKind, RunResult
+from job_helper.application.run_log import PageKind, RunNotice, RunResult
 from job_helper.application.start_run import StartRun, make_start_run
 from job_helper.domain.criteria import DailyLimits
 from job_helper.domain.emergency_stop import (
@@ -163,6 +163,24 @@ def test_stopped_log_keeps_signal_mark_and_origin():
     assert {f.name for f in fields(lock)} == {"signal", "detected_at", "run_id"}
 
 
+def test_notice_is_written_to_the_run_log():
+    start_run, command, _, writer = build()
+
+    with start_run(command) as run:
+        run.notice(RunNotice.ZERO_CARDS)
+
+    assert writer.logs[0].notices == (RunNotice.ZERO_CARDS,)
+
+
+def test_run_without_notices_logs_empty_tuple():
+    start_run, command, _, writer = build()
+
+    with start_run(command) as run:
+        run.page_visited(PageKind.SEARCH)
+
+    assert writer.logs[0].notices == ()
+
+
 def test_no_signal_does_not_stop():
     start_run, command, store, writer = build()
 
@@ -189,6 +207,7 @@ def test_locked_run_does_not_start_and_logs():
     assert log.signal is None
     assert log.signal_mark is None
     assert log.signal_origin is None
+    assert log.notices == ()
     assert log.error is None
     assert (log.counts.searches, log.counts.offers_opened) == (0, 0)
     assert log.duration_seconds == 0
@@ -235,6 +254,7 @@ def test_run_refuses_to_continue_after_stop():
         for action in (
             lambda: run.page_visited(PageKind.SEARCH),
             lambda: run.paused(1),
+            lambda: run.notice(RunNotice.ZERO_CARDS),
             lambda: run.check_signal(detection(EmergencySignal.CAPTCHA)),
             lambda: run.check_signal(None),
         ):

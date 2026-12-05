@@ -10,6 +10,7 @@ from job_helper.application.run_log import (
     RunCounts,
     RunLimits,
     RunLog,
+    RunNotice,
     RunResult,
 )
 from job_helper.domain.emergency_stop import EmergencySignal, SignalOrigin
@@ -29,6 +30,7 @@ EXPECTED_KEYS = {
     "signal",
     "signal_mark",
     "signal_origin",
+    "notices",
     "result",
     "error",
 }
@@ -52,6 +54,7 @@ def make_log(run_id: str = "run-1", **overrides: object) -> RunLog:
         "signal": None,
         "signal_mark": None,
         "signal_origin": None,
+        "notices": (),
         "result": RunResult.COMPLETED,
         "error": None,
     }
@@ -86,6 +89,7 @@ def test_writes_log_with_expected_keys_and_types(tmp_path: Path) -> None:
     assert data["signal"] is None
     assert data["signal_mark"] is None
     assert data["signal_origin"] is None
+    assert data["notices"] == []
     assert data["result"] == "completed"
     assert data["error"] is None
     assert [(p["kind"], p["linkedin_id"]) for p in data["pages"]] == [
@@ -124,6 +128,14 @@ def test_log_writes_signal_mark_and_origin(tmp_path: Path) -> None:
     assert data["signal"] == "captcha"
     assert data["signal_mark"] == "arkoselabs"
     assert data["signal_origin"] == "iframe"
+
+
+def test_notices_are_written_as_closed_values(tmp_path: Path) -> None:
+    log = make_log(notices=(RunNotice.ZERO_CARDS, RunNotice.ZERO_CARDS))
+
+    RunLogFile(tmp_path).write(log)
+
+    assert read(tmp_path)["notices"] == ["zero_cards", "zero_cards"]
 
 
 def test_write_creates_missing_folder(tmp_path: Path) -> None:
