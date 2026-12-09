@@ -323,7 +323,7 @@ def test_missing_location_list_fails_even_with_geo_links_outside(monkeypatch):
 
 OFFER_PAGE = (
     "<!doctype html><html><body>"
-    "{CARDS}"
+    "{CARDS}{HIDDEN}"
     '<div data-testid="{TESTID}" style="width:100px;height:20px">Descripción</div>'
     "<script>window.hits=[];"
     "document.addEventListener('click',e=>{"
@@ -339,10 +339,12 @@ INNER_BUTTON = (
 )
 
 
-def run_open_offer(monkeypatch, cards, offer_id="4321"):
+def run_open_offer(monkeypatch, cards, offer_id="4321", hidden=""):
     monkeypatch.setattr(linkedin_search, "BOX_TIMEOUT_MS", 300)
-    html = OFFER_PAGE.replace("{CARDS}", cards).replace(
-        "{TESTID}", linkedin_search.DESCRIPTION_BOX_TESTID
+    html = (
+        OFFER_PAGE.replace("{CARDS}", cards)
+        .replace("{HIDDEN}", hidden)
+        .replace("{TESTID}", linkedin_search.DESCRIPTION_BOX_TESTID)
     )
 
     async def scenario():
@@ -406,3 +408,20 @@ def test_open_offer_ignores_cards_with_a_longer_id(monkeypatch):
 
     assert error.reason == "offer_card_not_found"
     assert hits == []
+
+
+def test_open_offer_waits_for_the_visible_description_box(monkeypatch):
+    cards = (
+        '<div role="button" data-name="card" '
+        f'componentkey="job-card-component-ref-4321" style="{CARD_BOX}"></div>'
+    )
+    hidden = (
+        f'<div data-testid="{linkedin_search.DESCRIPTION_BOX_TESTID}" '
+        'style="display:none">Oculta</div>'
+    )
+
+    error, hits, url = run_open_offer(monkeypatch, cards, hidden=hidden)
+
+    assert error is None
+    assert hits == ["card"]
+    assert "currentJobId=4321" in url

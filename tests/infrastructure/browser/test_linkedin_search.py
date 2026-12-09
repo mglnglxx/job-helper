@@ -4,6 +4,7 @@ import re
 import pytest
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from job_helper.application.ports import OfferNotOpenedError
 from job_helper.domain.human_typing import BACKSPACE, Keystroke
 from job_helper.domain.job_offer import Modality
 from job_helper.infrastructure.browser import linkedin_search
@@ -12,6 +13,7 @@ from job_helper.infrastructure.browser.linkedin_search import (
     JOBS_URL,
     VERIFIED_LOCATIONS,
     LinkedInJobSearch,
+    LinkedInOfferNotOpenedError,
     LinkedInSearchError,
     VerifiedLocation,
 )
@@ -76,8 +78,11 @@ class FakeLocator:
         if self._name in self._page.absent or self._name == "no_card":
             raise PlaywrightTimeoutError(self._name)
 
-    async def click(self):
+    async def click(self, *, timeout=None):
+        if self._name in self._page.click_timeouts:
+            raise PlaywrightTimeoutError(self._name)
         self._page.events.append(("click", self._name, self._index))
+        self._page.click_timeout_ms[self._name] = timeout
 
     async def is_visible(self):
         if self._name == RADIO:
@@ -114,14 +119,7 @@ class FakeLocator:
             return self._page.option_texts[self._index]
         return f"  {self._page.state}  "
 
-    async def scroll_into_view_if_needed(self):
-        self._page.events.append(("scroll_into_view", self._index))
-
     async def bounding_box(self):
-        if self._page.no_box:
-            return None
-        if self._name == "inner":
-            return {"x": 200, "y": 300, "width": 20, "height": 10}
         return {"x": 10, "y": 100 * self._index, "width": 100, "height": 40}
 
 
@@ -167,7 +165,7 @@ class FakePage:
         radio_id=None,
         checked_after=0,
         scroll_cards=True,
-        no_box=False,
+        click_timeouts=(),
         html="",
     ):
         self.absent = set(absent)
@@ -184,7 +182,8 @@ class FakePage:
         self.checked_after = checked_after
         self.checks = 0
         self.scroll_cards = scroll_cards
-        self.no_box = no_box
+        self.click_timeouts = set(click_timeouts)
+        self.click_timeout_ms = {}
         self.html = html
         self.state = None
         self.events = []
@@ -828,7 +827,7 @@ def cards(*ids):
     return [f"{JOB_CARD_KEY_PREFIX}{card_id}" for card_id in ids]
 
 
-def test_open_offer_clicks_the_exact_card_without_goto():
+def test_open_offer_clicks_the_exact_card_with_its_locator():
     page = FakePage(card_keys=cards("1234"))
     search, _ = build(page)
 
@@ -838,14 +837,16 @@ def test_open_offer_clicks_the_exact_card_without_goto():
     assert "goto" not in names
     assert names == [
         "wait_for",
-        "scroll_into_view",
-        "mouse_click",
+        "click",
         "wait_for_url",
+        "filter_visible",
         "wait_for",
     ]
+    assert not {"mouse_click", "scroll_into_view"} & set(names)
     assert page.selectors[0] == f'div[componentkey="{JOB_CARD_KEY_PREFIX}1234"]'
     assert '[role="button"]' not in page.selectors
-    assert ("mouse_click", 60.0, 20.0) in page.events
+    assert ("click", "card", 0) in page.events
+    assert page.click_timeout_ms["card"] == linkedin_search.BOX_TIMEOUT_MS
     assert ("wait_for", DESCRIPTION, "visible") in page.events
 
 
@@ -855,11 +856,25 @@ def test_open_offer_clicks_the_inner_role_button():
 
     run(search.open_offer("1234"))
 
+    names = [e[0] for e in page.events]
     assert page.selectors[1] == '[role="button"]'
-    assert ("mouse_click", 210.0, 305.0) in page.events
-    assert ("mouse_click", 60.0, 20.0) not in page.events
-    assert [e for e in page.events if e[0] == "scroll_into_view"]
-    assert "goto" not in [e[0] for e in page.events]
+    assert ("click", "inner", 0) in page.events
+    assert page.click_timeout_ms["inner"] == linkedin_search.BOX_TIMEOUT_MS
+    assert ("click", "card", 0) not in page.events
+    assert not {"mouse_click", "scroll_into_view", "goto"} & set(names)
+
+
+def test_open_offer_waits_for_a_visible_description():
+    page = FakePage(card_keys=cards("1234"))
+    search, _ = build(page)
+
+    run(search.open_offer("1234"))
+
+    assert ("filter_visible", DESCRIPTION, True) in page.events
+    events = page.events
+    assert events.index(("filter_visible", DESCRIPTION, True)) < events.index(
+        ("wait_for", DESCRIPTION, "visible")
+    )
 
 
 def test_open_offer_waits_for_a_url_that_names_the_offer():
@@ -896,7 +911,8 @@ def test_open_offer_matches_the_exact_id():
     run(search.open_offer("123"))
 
     assert page.selectors[0] == f'div[componentkey="{JOB_CARD_KEY_PREFIX}123"]'
-    assert ("mouse_click", 60.0, 20.0) in page.events
+    assert ("click", "card", 0) in page.events
+    assert page.click_timeout_ms["card"] == linkedin_search.BOX_TIMEOUT_MS
 
     page = FakePage(card_keys=cards("12345", "1234", "4123"))
     search, _ = build(page)
@@ -929,15 +945,24 @@ def test_card_without_role_button_fails_with_offer_card_not_found():
     assert not [e for e in page.events if e[0] in {"mouse_click", "goto"}]
 
 
-def test_card_without_box_fails_with_offer_card_not_found():
-    page = FakePage(card_keys=cards("1234"), no_box=True)
+@pytest.mark.parametrize(
+    ("kwargs", "name"),
+    [({"click_timeouts": {"card"}}, "card"), ({"click_timeouts": {"inner"}}, "inner")],
+)
+def test_click_timeout_fails_with_offer_card_not_found(kwargs, name):
+    page = FakePage(
+        card_keys=cards("1234"),
+        card_role=None if name == "inner" else "button",
+        **kwargs,
+    )
     search, _ = build(page)
 
     with pytest.raises(LinkedInSearchError) as info:
         run(search.open_offer("1234"))
 
     assert info.value.reason == "offer_card_not_found"
-    assert not [e for e in page.events if e[0] == "mouse_click"]
+    assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
+    assert "wait_for_url" not in [e[0] for e in page.events]
 
 
 @pytest.mark.parametrize("failure", [{"url_matches": False}, {"absent": {DESCRIPTION}}])
@@ -951,6 +976,36 @@ def test_detail_not_visible_fails_with_offer_not_loaded(failure):
     assert info.value.reason == "offer_not_loaded"
     assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
     assert "goto" not in [e[0] for e in page.events]
+
+
+@pytest.mark.parametrize("reason", ["offer_card_not_found", "offer_not_loaded"])
+def test_open_offer_errors_are_port_errors(reason):
+    error = LinkedInOfferNotOpenedError(reason=reason)
+
+    assert isinstance(error, OfferNotOpenedError)
+    assert isinstance(error, LinkedInSearchError)
+    assert error.reason == reason
+    assert error.message == LinkedInSearchError(reason=reason).message
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"absent": {"card"}},
+        {"card_role": None, "inner_buttons": 0},
+        {"click_timeouts": {"card"}},
+        {"url_matches": False},
+        {"absent": {DESCRIPTION}},
+    ],
+)
+def test_open_offer_raises_the_port_error_in_every_failure(failure):
+    page = FakePage(card_keys=cards("1234"), **failure)
+    search, _ = build(page)
+
+    with pytest.raises(OfferNotOpenedError) as info:
+        run(search.open_offer("1234"))
+
+    assert isinstance(info.value, LinkedInOfferNotOpenedError)
 
 
 def test_error_message_is_fixed_per_reason_and_has_no_text_or_url():

@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.async_api import Locator, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from job_helper.application.ports import OfferDetail
+from job_helper.application.ports import OfferDetail, OfferNotOpenedError
 from job_helper.domain.emergency_stop import EmergencyDetection
 from job_helper.domain.human_typing import BACKSPACE, Keystroke
 from job_helper.domain.job_offer import JobOffer
@@ -120,6 +120,10 @@ class LinkedInSearchError(Exception):
         super().__init__(message)
         self.reason = reason
         self.message = message
+
+
+class LinkedInOfferNotOpenedError(LinkedInSearchError, OfferNotOpenedError):
+    pass
 
 
 class LinkedInJobSearch:
@@ -242,29 +246,28 @@ class LinkedInJobSearch:
     async def open_offer(self, linkedin_id: str) -> None:
         key = f"{JOB_CARD_KEY_PREFIX}{linkedin_id}"
         card = self._page.locator(f'div[componentkey="{_css_escape(key)}"]').first
-        await self._wait_visible(card, "offer_card_not_found", BOX_TIMEOUT_MS)
-        target = card
-        if await card.get_attribute("role") != "button":
-            target = card.locator('[role="button"]').first
-            if not await target.count():
-                raise LinkedInSearchError(reason="offer_card_not_found")
-        await target.scroll_into_view_if_needed()
-        box = await target.bounding_box()
-        if box is None:
-            raise LinkedInSearchError(reason="offer_card_not_found")
-        await self._page.mouse.click(
-            box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-        )
+        try:
+            await card.wait_for(state="visible", timeout=BOX_TIMEOUT_MS)
+            target = card
+            if await card.get_attribute("role") != "button":
+                target = card.locator('[role="button"]').first
+                if not await target.count():
+                    raise LinkedInOfferNotOpenedError(reason="offer_card_not_found")
+            await target.click(timeout=BOX_TIMEOUT_MS)
+        except PlaywrightTimeoutError as error:
+            raise LinkedInOfferNotOpenedError(reason="offer_card_not_found") from error
         try:
             # La URL distingue el panel nuevo del de la oferta anterior.
             await self._page.wait_for_url(
                 lambda url: _names_offer(url, linkedin_id), timeout=DETAIL_TIMEOUT_MS
             )
-            await self._page.locator(DESCRIPTION_BOX).first.wait_for(
-                state="visible", timeout=DETAIL_TIMEOUT_MS
+            await (
+                self._page.locator(DESCRIPTION_BOX)
+                .filter(visible=True)
+                .first.wait_for(state="visible", timeout=DETAIL_TIMEOUT_MS)
             )
         except PlaywrightTimeoutError as error:
-            raise LinkedInSearchError(reason="offer_not_loaded") from error
+            raise LinkedInOfferNotOpenedError(reason="offer_not_loaded") from error
 
     async def read_offer_detail(self) -> OfferDetail:
         return parse_job_detail(await self._page.content())

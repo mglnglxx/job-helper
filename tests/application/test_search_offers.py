@@ -1,12 +1,13 @@
 import asyncio
 import dataclasses
+import json
 import random
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from job_helper.application import search_offers as search_offers_module
-from job_helper.application.ports import OfferDetail
+from job_helper.application.ports import OfferDetail, OfferNotOpenedError
 from job_helper.application.run_log import PageKind, RunNotice, RunResult
 from job_helper.application.search_offers import (
     RESULTS_SCROLL_STEPS,
@@ -146,10 +147,28 @@ class LocationError(Exception):
     reason = "unknown_location"
 
 
+class OpeningError(OfferNotOpenedError):
+    def __init__(self, reason):
+        super().__init__("fijo")
+        self.reason = reason
+
+
 class FakeSearchPage:
     """Anota cada llamada; `cards` da las tarjetas de cada lectura, por orden."""
 
-    def __init__(self, cards=(), signals=(), details=None, unknown_location=None):
+    def __init__(
+        self,
+        cards=(),
+        signals=(),
+        details=None,
+        unknown_location=None,
+        open_failures=None,
+        open_error=None,
+        detail_error=None,
+    ):
+        self.open_failures = open_failures or {}
+        self.open_error = open_error
+        self.detail_error = detail_error
         self.calls = []
         self.checked = []
         self.picked = []
@@ -209,9 +228,15 @@ class FakeSearchPage:
     async def open_offer(self, linkedin_id):
         self.calls.append("open_offer")
         self.opened.append(linkedin_id)
+        if self.open_error is not None:
+            raise self.open_error
+        if linkedin_id in self.open_failures:
+            raise OpeningError(self.open_failures[linkedin_id])
 
     async def read_offer_detail(self):
         self.calls.append("read_offer_detail")
+        if self.detail_error is not None:
+            raise self.detail_error
         return self.details.get(self.opened[-1], OfferDetail(""))
 
 
@@ -860,3 +885,195 @@ def test_technical_error_propagates_and_run_fails_without_lock():
     (log,) = writer.logs
     assert log.result is RunResult.FAILED
     assert log.error == "search_box_not_found"
+
+
+SKIPPED_ID = "98765"
+SIGNALS_BEFORE_CARDS = [None] * 5
+
+
+def test_offer_not_loaded_is_skipped_with_notice_and_run_completes():
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2), offer(3))], open_failures={"2": "offer_not_loaded"}
+    )
+    search, command, run, _, writer = build(page)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["1", "2", "3"]
+    assert [o.linkedin_id for o in found.offers] == ["1", "3"]
+    (log,) = writer.logs
+    assert log.notices == (RunNotice.OFFER_NOT_LOADED,)
+    assert [p.linkedin_id for p in log.pages if p.kind is PageKind.OFFER] == ["1", "3"]
+    assert page.calls.count("read_offer_detail") == 2
+    assert log.result is RunResult.COMPLETED
+
+
+def test_offer_card_not_found_is_skipped_with_notice():
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2))], open_failures={"1": "offer_card_not_found"}
+    )
+    search, command, run, _, writer = build(page)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["1", "2"]
+    assert [o.linkedin_id for o in found.offers] == ["2"]
+    (log,) = writer.logs
+    assert log.notices == (RunNotice.OFFER_CARD_NOT_FOUND,)
+    assert log.result is RunResult.COMPLETED
+
+
+def test_skipped_offer_skips_reading_and_reading_pause():
+    page = FakeSearchPage(cards=[(offer(1),)], open_failures={"1": "offer_not_loaded"})
+    search, command, run, _, _ = build(page)
+
+    execute(search, command, run)
+
+    assert page.calls[-2:] == ["open_offer", "read_signal"]
+    assert "read_offer_detail" not in page.calls
+    assert len(page.pauses) == 4
+
+
+def test_signal_after_failed_opening_stops_without_notice():
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2))],
+        signals=SIGNALS_BEFORE_CARDS + [detected()],
+        open_failures={"1": "offer_not_loaded"},
+    )
+    search, command, run, store, writer = build(page)
+
+    with pytest.raises(DomainError) as raised:
+        execute(search, command, run)
+
+    assert raised.value.code == "run.emergency_stop.captcha"
+    assert page.opened == ["1"]
+    (lock,) = store.locks
+    assert lock.signal is EmergencySignal.CAPTCHA
+    (log,) = writer.logs
+    assert log.result is RunResult.STOPPED
+    assert log.signal is EmergencySignal.CAPTCHA
+    assert log.notices == ()
+
+
+def test_skipped_offer_counts_in_the_budget():
+    prior = VolumeBudget(DailyLimits(3, 30, 3), offers_opened=28)
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2), offer(3))], open_failures={"1": "offer_not_loaded"}
+    )
+    search, command, run, _, _ = build(page, prior=prior)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["1", "2"]
+    assert [o.linkedin_id for o in found.offers] == ["2"]
+    assert found.budget.offers_opened == 30
+
+
+def test_skip_notice_has_no_offer_id_url_or_text(tmp_path):
+    skipped = offer(int(SKIPPED_ID))
+    page = FakeSearchPage(
+        cards=[(skipped, offer(2))], open_failures={SKIPPED_ID: "offer_not_loaded"}
+    )
+    search, command, run, _, writer = build(page)
+
+    execute(search, command, run)
+
+    (log,) = writer.logs
+    RunLogFile(tmp_path).write(log)
+    (written,) = tmp_path.glob("*.json")
+    text = written.read_text(encoding="utf-8")
+    assert json.loads(text)["notices"] == ["offer_not_loaded"]
+    for needle in (SKIPPED_ID, skipped.url, skipped.title):
+        assert needle not in text
+
+
+@pytest.mark.parametrize("where", ["open_offer", "read_offer_detail"])
+def test_other_opening_error_fails_the_run_without_notice(where):
+    class OtherError(Exception):
+        reason = "other_failure"
+
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2))],
+        **{"open_error" if where == "open_offer" else "detail_error": OtherError("x")},
+    )
+    search, command, run, _, writer = build(page)
+
+    with pytest.raises(OtherError):
+        execute(search, command, run)
+
+    assert page.opened == ["1"]
+    (log,) = writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.error == "other_failure"
+    assert log.notices == ()
+
+
+def test_all_offers_failing_continue_with_next_search():
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2)), (offer(3),)],
+        open_failures={
+            "1": "offer_not_loaded",
+            "2": "offer_card_not_found",
+            "3": "offer_not_loaded",
+        },
+    )
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, writer = build(page, searches=searches)
+
+    found = execute(search, command, run)
+
+    assert found.offers == ()
+    assert found.budget.searches == 2
+    assert found.budget.offers_opened == 3
+    (log,) = writer.logs
+    assert log.result is RunResult.COMPLETED
+    assert log.notices == (
+        RunNotice.OFFER_NOT_LOADED,
+        RunNotice.OFFER_CARD_NOT_FOUND,
+        RunNotice.OFFER_NOT_LOADED,
+    )
+
+
+def test_failed_opening_that_exhausts_budget_stops_searching():
+    prior = VolumeBudget(DailyLimits(3, 30, 3), offers_opened=29)
+    page = FakeSearchPage(
+        cards=[(offer(1), offer(2)), (offer(3),)],
+        open_failures={"1": "offer_not_loaded"},
+    )
+    searches = Searches((TITLE_A, TITLE_B), (), ())
+    search, command, run, _, writer = build(page, searches=searches, prior=prior)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["1"]
+    assert page.calls.count("open_jobs_page") == 1
+    assert found.offers == ()
+    assert found.budget.offers_opened == 30
+    assert writer.logs[0].result is RunResult.COMPLETED
+
+
+def test_signal_read_error_after_failed_opening_fails_the_run():
+    class SignalReadError(Exception):
+        reason = "signal_read_failed"
+
+    class BrokenSignalPage(FakeSearchPage):
+        async def read_signal(self):
+            result = await super().read_signal()
+            if self.opened and self.calls[-2] == "open_offer":
+                raise SignalReadError("fijo")
+            return result
+
+    page = BrokenSignalPage(
+        cards=[(offer(1), offer(2))], open_failures={"1": "offer_not_loaded"}
+    )
+    search, command, run, store, writer = build(page)
+
+    with pytest.raises(SignalReadError):
+        execute(search, command, run)
+
+    assert page.opened == ["1"]
+    assert store.locks == []
+    (log,) = writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.error == "signal_read_failed"
+    assert log.notices == ()

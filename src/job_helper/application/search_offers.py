@@ -2,7 +2,11 @@ import random
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 
-from job_helper.application.ports import JobSearchPage
+from job_helper.application.ports import (
+    JobSearchPage,
+    OfferNotOpenedError,
+    OfferNotOpenedReason,
+)
 from job_helper.application.run_log import PageKind, RunNotice
 from job_helper.application.start_run import ActiveRun
 from job_helper.domain.criteria import Criteria
@@ -15,6 +19,10 @@ from job_helper.domain.search_plan import plan_searches
 from job_helper.domain.volume_budget import VolumeBudget
 
 RESULTS_SCROLL_STEPS = 3
+OFFER_NOT_OPENED_NOTICES: dict[OfferNotOpenedReason, RunNotice] = {
+    "offer_card_not_found": RunNotice.OFFER_CARD_NOT_FOUND,
+    "offer_not_loaded": RunNotice.OFFER_NOT_LOADED,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +106,13 @@ def make_search_offers(
                 considered.add(card.linkedin_id)
                 if find_exclusion(card, criteria) is not None:
                     continue
-                await search_page.open_offer(card.linkedin_id)
+                try:
+                    await search_page.open_offer(card.linkedin_id)
+                except OfferNotOpenedError as error:
+                    budget = budget.record_offer_opened()
+                    run.check_signal(await search_page.read_signal())
+                    run.notice(OFFER_NOT_OPENED_NOTICES[error.reason])
+                    continue
                 budget = budget.record_offer_opened()
                 run.page_visited(PageKind.OFFER, card.linkedin_id)
                 run.check_signal(await search_page.read_signal())

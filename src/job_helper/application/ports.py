@@ -1,7 +1,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from job_helper.application.run_log import RunLog
 from job_helper.domain.emergency_stop import EmergencyDetection, EmergencyLock
@@ -64,6 +64,13 @@ class OfferDetail:
     staffing_agency_or_consultancy: bool = False
     repost: bool = False
     hiring_contact: str | None = field(default=None, repr=False)
+
+
+OfferNotOpenedReason = Literal["offer_card_not_found", "offer_not_loaded"]
+
+
+class OfferNotOpenedError(Exception):
+    reason: OfferNotOpenedReason
 
 
 class JobSearchPage(Protocol):
