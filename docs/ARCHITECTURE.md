@@ -9,7 +9,7 @@ Estas rutas son la referencia para ubicar ficheros.
 | Presentación | `notebooks/*.ipynb` | Celdas delgadas: validan la forma, piden el caso de uso a `composition.py` y muestran el resultado. |
 | Aplicación | `src/job_helper/application/` | Un caso de uso por fichero, con su comando y sus DTO de salida. Los puertos, en `ports.py`; los DTO que los cruzan, ahí o en un fichero propio como `run_log.py`. |
 | Dominio | `src/job_helper/domain/` | Reglas de negocio, value objects y el catálogo de errores de negocio (`errors.py`). |
-| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP y LinkedIn con Playwright. `storage/`: ficheros de la persona, logs, bloqueo y estado de ofertas en SQLite. `ai/`: memoria semántica con Mem0, Qdrant embebido y Ollama. Cada adaptador implementa un puerto de `application/`, salvo las excepciones de abajo. |
+| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP y LinkedIn con Playwright. `storage/`: ficheros de la persona, logs, bloqueo, y estado de ofertas y seguimiento de las solicitudes en SQLite, en el mismo fichero y en espacios de nombres distintos. `ai/`: memoria semántica con Mem0, Qdrant embebido y Ollama, y clasificador de etapas de una solicitud con Ollama. Cada adaptador implementa un puerto de `application/`, salvo las excepciones de abajo. |
 | Shared | `src/job_helper/shared/` | Piezas sin negocio, como el tipo de error. |
 | Platform | — | Sin uso. Si hace falta, `src/job_helper/platform/`. |
 | Raíz de composición | `src/job_helper/composition.py` | Crea las implementaciones y las inyecta en los casos de uso. Las rutas de datos son relativas al directorio de trabajo. Hay un único cliente de memoria semántica por proceso, porque Qdrant embebido bloquea su carpeta. |
@@ -57,4 +57,5 @@ Estas rutas son la referencia para ubicar ficheros.
 | R-APL-04 | `build_daily_shortlist` recibe `start_run` y `search_offers` inyectados y los llama. | Reutiliza la búsqueda con su presupuesto y sus frenos en vez de repetirla. |
 | R-APL-02 | `start_run` devuelve una `ActiveRun` con estado, usada con `with`, en vez de un DTO. | La ejecución se registra paso a paso mientras ocurre. |
 | R-EST-06 | `uv run lint-imports` corre en local y un test comprueba los imports del notebook. | No hay integración continua e import-linter no lee `.ipynb`. |
-| R-PRE-05 | `composition.py` lleva las funciones del notebook: comprueban los requisitos, lanzan la lista y convierten en texto la lista y los errores. | El notebook solo importa la composición; así tienen tests. |
+| R-PRE-05 | `composition.py` lleva las funciones del notebook: comprueban los requisitos, lanzan la lista, piden con entrada oculta el mensaje que actualiza una solicitud, convierten en texto la lista y los errores, y generan el HTML del tablero. | El notebook solo importa la composición; así tienen tests. |
+| R-ERR-03 | `OllamaStageClassifier` lanza `StageClassifierError("invalid_response")` sin causa ni contexto. | La respuesta del modelo puede repetir el texto pegado, que no debe llegar a la traza. Los demás motivos conservan la causa. |

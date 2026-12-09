@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from job_helper.application.ports import OfferMemoryRecord
+from job_helper.application.ports import OfferMemoryRecord, RememberedOffer
 from job_helper.infrastructure.ai.mem0_memory import (
     FORGET_BATCH_SIZE,
     Mem0SemanticMemory,
@@ -726,3 +726,72 @@ def test_connect_reports_ollama_and_models(
     assert raised.value.reason == reason
     assert raised.value.field == field
     assert factory_calls == []
+
+
+class NestedMetadataMem0(FakeMem0):
+    """get_all como el Mem0 real: los metadatos propios van anidados."""
+
+    def get_all(self, *, filters, top_k):
+        found = super().get_all(filters=filters, top_k=top_k)
+        keys = {"id", "memory", "user_id"}
+        return {
+            "results": [
+                {
+                    **{k: v for k, v in r.items() if k in keys},
+                    "metadata": {k: v for k, v in r.items() if k not in keys},
+                }
+                for r in found["results"]
+            ]
+        }
+
+
+def nested_memory(tmp_path):
+    fake = NestedMetadataMem0(tmp_path / "h.db")
+    return build_memory(tmp_path / "data", fake, []), fake
+
+
+def test_find_offer_returns_title_company_and_url(tmp_path):
+    memory, fake = nested_memory(tmp_path)
+    memory.save_offer(offer("77"))
+    memory.save_offer(offer("78", title="Otro", company="Beta"))
+
+    found = memory.find_offer("77")
+
+    assert found == RememberedOffer(
+        "77", "Backend Dev", "Acme", "https://linkedin.com/jobs/view/77"
+    )
+    assert fake.get_all_calls[-1] == (
+        {"user_id": "job-helper", "kind": "offer", "linkedin_id": "77"},
+        1,
+    )
+
+
+def test_find_offer_without_result_returns_none(tmp_path):
+    memory, _ = nested_memory(tmp_path)
+
+    assert memory.find_offer("404") is None
+
+
+def test_find_offer_without_metadata_returns_empty_fields(tmp_path):
+    class NoMetadata(FakeMem0):
+        def get_all(self, *, filters, top_k):
+            return {"results": [{"id": "m1", "memory": "x"}]}
+
+    memory = build_memory(tmp_path / "data", NoMetadata(tmp_path / "h.db"), [])
+
+    assert memory.find_offer("5") == RememberedOffer("5", "", "", "")
+
+
+def test_find_offer_failure_is_memory_failed_without_leaking(tmp_path):
+    class Broken(FakeMem0):
+        def get_all(self, *, filters, top_k):
+            raise RuntimeError(f"boom {filters['linkedin_id']}")
+
+    memory = build_memory(tmp_path / "data", Broken(tmp_path / "h.db"), [])
+
+    with pytest.raises(SemanticMemoryError) as raised:
+        memory.find_offer("12345")
+
+    assert raised.value.reason == "memory_failed"
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert "12345" not in str(raised.value)

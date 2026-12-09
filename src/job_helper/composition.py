@@ -1,3 +1,5 @@
+import getpass
+import html
 import os
 import random
 from collections.abc import Awaitable, Callable
@@ -5,6 +7,12 @@ from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
 
+from job_helper.application.build_application_board import (
+    ApplicationBoard,
+    BoardCard,
+    BuildApplicationBoard,
+    make_build_application_board,
+)
 from job_helper.application.build_daily_shortlist import (
     BuildDailyShortlist,
     DailyShortlist,
@@ -27,12 +35,23 @@ from job_helper.application.search_offers import (
     make_search_offers,
 )
 from job_helper.application.start_run import ActiveRun, StartRun, make_start_run
+from job_helper.application.update_application_stage import (
+    UpdateApplicationStage,
+    UpdatedApplication,
+    make_update_application_stage,
+)
+from job_helper.domain.application_tracking import ApplicationStage, NextStep
 from job_helper.domain.emergency_stop import EmergencySignal
 from job_helper.domain.offer_state import OfferStatus
 from job_helper.infrastructure.ai.mem0_memory import (
     Mem0SemanticMemory,
     Mem0Settings,
     SemanticMemoryError,
+)
+from job_helper.infrastructure.ai.ollama_stage_classifier import (
+    OllamaStageClassifier,
+    StageClassifierError,
+    StageClassifierSettings,
 )
 from job_helper.infrastructure.browser.chrome_session import (
     ChromeSession,
@@ -56,6 +75,9 @@ from job_helper.infrastructure.storage.profile_file import (
     ProfileFileError,
 )
 from job_helper.infrastructure.storage.run_log_file import RunLogFile
+from job_helper.infrastructure.storage.tracked_application_store import (
+    SqliteTrackedApplicationStore,
+)
 from job_helper.shared.errors import DomainError
 
 CHROME_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -75,6 +97,21 @@ CHAT_MODEL = "qwen3:4b-instruct"
 EMBEDDING_MODEL = "nomic-embed-text"
 EMBEDDING_DIMS = 768
 MEMORY_DATA_DIR = Path("data")
+STAGE_LABELS = {
+    ApplicationStage.APPLIED: "Solicitada",
+    ApplicationStage.RESPONDED: "Respondida",
+    ApplicationStage.INTERVIEW: "Entrevista",
+    ApplicationStage.OFFER: "Oferta",
+    ApplicationStage.REJECTED: "Rechazada",
+}
+NEXT_STEP_LABELS = {
+    NextStep.WAIT_FOR_RESPONSE: "esperar respuesta",
+    NextStep.PREPARE_INTERVIEW: "preparar la entrevista",
+    NextStep.SEND_DOCUMENTS: "enviar documentación",
+    NextStep.REPLY_TO_RECRUITER: "responder al reclutador",
+    NextStep.NEGOTIATE_OFFER: "negociar la oferta",
+    NextStep.NONE: "nada",
+}
 TECHNICAL_ERROR_TEXT = "Ha ocurrido un error técnico."
 SCORE_LABELS = (
     ("stack_fit", "encaje del stack"),
@@ -153,7 +190,29 @@ def forget_old_offers() -> Callable[[ForgetOldOffers], ForgottenOffers]:
 
 def mark_offer() -> Callable[[MarkOffer], MarkedOffer]:
     return make_mark_offer(
-        offer_state=SqliteOfferStateStore(OFFER_STATE_FILE, clock=_utc_now)
+        offer_state=SqliteOfferStateStore(OFFER_STATE_FILE, clock=_utc_now),
+        applications=SqliteTrackedApplicationStore(OFFER_STATE_FILE),
+        memory=_semantic_memory(),
+        clock=_utc_now,
+    )
+
+
+def update_application_stage() -> Callable[
+    [UpdateApplicationStage], UpdatedApplication
+]:
+    return make_update_application_stage(
+        applications=SqliteTrackedApplicationStore(OFFER_STATE_FILE),
+        classifier=OllamaStageClassifier(
+            StageClassifierSettings(ollama_url=OLLAMA_URL, model=CHAT_MODEL)
+        ),
+        clock=_utc_now,
+    )
+
+
+def build_application_board() -> Callable[[BuildApplicationBoard], ApplicationBoard]:
+    return make_build_application_board(
+        applications=SqliteTrackedApplicationStore(OFFER_STATE_FILE),
+        clock=_utc_now,
     )
 
 
@@ -165,6 +224,7 @@ class NotebookError(Exception):
             "missing_requirements": f"Falta: {', '.join(missing)}.",
             "invalid_offer_id": "El ID de LinkedIn no puede estar vacío ni "
             "tener espacios.",
+            "empty_message": "El mensaje no puede estar vacío.",
         }
         super().__init__(messages[reason])
         self.reason = reason
@@ -218,7 +278,8 @@ def describe_error(error: Exception) -> str:
         | ProfileFileError
         | ChromeSessionError
         | LinkedInSearchError
-        | SemanticMemoryError,
+        | SemanticMemoryError
+        | StageClassifierError,
     ):
         return f"{error.reason}: {error}"
     return TECHNICAL_ERROR_TEXT
@@ -306,12 +367,20 @@ async def list_daily_shortlist() -> str:
         return describe_error(error)
 
 
+def _check_offer_id(linkedin_id: str) -> None:
+    if not linkedin_id or linkedin_id != linkedin_id.strip() or " " in linkedin_id:
+        raise NotebookError("invalid_offer_id")
+
+
 def _mark(linkedin_id: str, status: OfferStatus) -> str:
     try:
-        if not linkedin_id or linkedin_id != linkedin_id.strip() or " " in linkedin_id:
-            raise NotebookError("invalid_offer_id")
+        _check_offer_id(linkedin_id)
         marked = mark_offer()(MarkOffer(linkedin_id, status))
-        return f"Oferta {marked.linkedin_id} marcada como {marked.status.value}."
+        text = f"Oferta {marked.linkedin_id} marcada como {marked.status.value}."
+        if marked.tracking_stage is not None:
+            stage = STAGE_LABELS[marked.tracking_stage]
+            text += f" Está en el seguimiento, en la etapa {stage}."
+        return text
     except Exception as error:  # noqa: BLE001
         return describe_error(error)
 
@@ -330,3 +399,95 @@ def forget_old_offers_now() -> str:
         return f"Ofertas olvidadas: {forgotten.count}."
     except Exception as error:  # noqa: BLE001
         return describe_error(error)
+
+
+def update_application_from_message(
+    linkedin_id: str, read_message: Callable[[str], str] = getpass.getpass
+) -> str:
+    try:
+        _check_offer_id(linkedin_id)
+        message = read_message("Pega el correo o la nota (no se muestra): ")
+        if not message.strip():
+            raise NotebookError("empty_message")
+        updated = update_application_stage()(
+            UpdateApplicationStage(linkedin_id, message)
+        )
+        stage = STAGE_LABELS[updated.stage]
+        next_step = NEXT_STEP_LABELS[updated.next_step]
+        if not updated.changed:
+            return (
+                f"Solicitud {updated.linkedin_id} sin cambios: etapa {stage}, "
+                f"siguiente paso {next_step}."
+            )
+        return (
+            f"Solicitud {updated.linkedin_id}: etapa {stage}, "
+            f"siguiente paso {next_step}."
+        )
+    except Exception as error:  # noqa: BLE001
+        return describe_error(error)
+
+
+class ApplicationBoardHtml:
+    def __init__(self, html_text: str) -> None:
+        self._html = html_text
+
+    def _repr_html_(self) -> str:
+        return self._html
+
+
+def _board_link(url: str) -> str:
+    if not url.startswith(("https://", "http://")):
+        return ""
+    return f' <a href="{html.escape(url, quote=True)}">enlace</a>'
+
+
+def _board_card(card: BoardCard) -> str:
+    name = html.escape(card.title or card.linkedin_id)
+    company = html.escape(card.company)
+    step = html.escape(NEXT_STEP_LABELS[card.next_step])
+    return (
+        '<div style="border:1px solid #ccc;border-radius:4px;'
+        'padding:6px;margin-bottom:6px">'
+        f"<strong>{name}</strong><br>{company}{_board_link(card.url)}<br>"
+        f"Siguiente paso: {step}<br>{card.days_in_stage} días en la etapa</div>"
+    )
+
+
+def format_application_board(board: ApplicationBoard) -> str:
+    summary = board.summary
+    parts = ['<div style="font-family:sans-serif">']
+    if board.follow_ups:
+        parts.append("<h4>Seguimientos pendientes</h4><ul>")
+        for card in board.follow_ups:
+            name = html.escape(card.title or card.linkedin_id)
+            stage = html.escape(STAGE_LABELS[card.stage])
+            parts.append(
+                f"<li>{name} ({html.escape(card.company)}): {stage}, "
+                f"{card.days_in_stage} días</li>"
+            )
+        parts.append("</ul>")
+    parts.append(
+        "<p>Últimos 7 días: "
+        f"solicitadas {summary.applied}, respondidas {summary.responded}, "
+        f"entrevistas {summary.interviews}, ofertas {summary.offers}. "
+        f"Seguimientos pendientes: {summary.pending_follow_ups}.</p>"
+    )
+    parts.append('<div style="display:flex;gap:8px;align-items:flex-start">')
+    for column in board.columns:
+        parts.append(
+            '<div style="flex:1;min-width:0">'
+            f"<h4>{html.escape(STAGE_LABELS[column.stage])} "
+            f"({len(column.cards)})</h4>"
+        )
+        parts.extend(_board_card(card) for card in column.cards)
+        parts.append("</div>")
+    parts.append("</div></div>")
+    return "".join(parts)
+
+
+def show_application_board() -> ApplicationBoardHtml:
+    try:
+        board = build_application_board()(BuildApplicationBoard())
+        return ApplicationBoardHtml(format_application_board(board))
+    except Exception as error:  # noqa: BLE001
+        return ApplicationBoardHtml(f"<p>{html.escape(describe_error(error))}</p>")

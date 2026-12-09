@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import random
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -7,8 +8,21 @@ from pathlib import Path
 import pytest
 
 from job_helper import composition
+from job_helper.application.build_application_board import (
+    ApplicationBoard,
+    BoardCard,
+    BoardColumn,
+    BoardSummary,
+    BuildApplicationBoard,
+)
+from job_helper.application.ports import RememberedOffer
 from job_helper.application.run_log import PageKind
 from job_helper.application.start_run import StartRun
+from job_helper.domain.application_tracking import (
+    ApplicationStage,
+    NextStep,
+    StageReading,
+)
 from job_helper.domain.criteria import DailyLimits
 from job_helper.domain.emergency_stop import (
     EmergencyDetection,
@@ -20,6 +34,7 @@ from job_helper.domain.emergency_stop import (
 from job_helper.domain.job_offer import JobOffer, Modality
 from job_helper.domain.offer_scoring import OfferScore
 from job_helper.domain.volume_budget import VolumeBudget
+from job_helper.infrastructure.ai.ollama_stage_classifier import StageClassifierError
 from job_helper.infrastructure.browser import pacing
 from job_helper.infrastructure.browser.emergency_signals import detect_emergency_signal
 from job_helper.shared.errors import DomainError, ErrorKind
@@ -891,9 +906,33 @@ class FakeOfferState:
         self.calls.append(("applied", linkedin_id))
 
 
+class FakeApplications:
+    def __init__(self) -> None:
+        self.items: dict[str, object] = {}
+
+    def find(self, linkedin_id: str) -> object | None:
+        return self.items.get(linkedin_id)
+
+    def save(self, application: object) -> None:
+        self.items[application.linkedin_id] = application  # type: ignore[attr-defined]
+
+    def list_all(self) -> tuple[object, ...]:
+        return tuple(self.items.values())
+
+
+class FakeOfferMemory:
+    def find_offer(self, linkedin_id: str) -> None:
+        return None
+
+
 def test_mark_offer_rejected_and_applied(monkeypatch: pytest.MonkeyPatch) -> None:
     state = FakeOfferState()
+    applications = FakeApplications()
     monkeypatch.setattr(composition, "SqliteOfferStateStore", lambda *a, **k: state)
+    monkeypatch.setattr(
+        composition, "SqliteTrackedApplicationStore", lambda *a, **k: applications
+    )
+    use_memory(monkeypatch, FakeOfferMemory())
 
     rejected = composition.mark_offer_rejected("123")
     applied = composition.mark_offer_applied("456")
@@ -903,6 +942,52 @@ def test_mark_offer_rejected_and_applied(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "rejected" in rejected
     assert "456" in applied
     assert "applied" in applied
+    assert list(applications.items) == ["456"]
+
+
+def test_mark_offer_wires_tracking_with_project_paths(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_memory(monkeypatch, FakeOfferMemory())
+
+    composition.mark_offer_applied("789")
+    board = composition.build_application_board()(BuildApplicationBoard())
+
+    assert [card.linkedin_id for card in board.columns[0].cards] == ["789"]
+    assert (project / "data" / "offer-state.sqlite").is_file()
+
+
+def test_update_application_stage_factory_wires_adapters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    applications = FakeApplications()
+    seen: dict[str, object] = {}
+
+    class FakeClassifier:
+        def __init__(self, settings: object) -> None:
+            seen["settings"] = settings
+
+        def classify(self, message: str) -> object:
+            raise AssertionError("not called")
+
+    monkeypatch.setattr(
+        composition, "SqliteTrackedApplicationStore", lambda *a, **k: applications
+    )
+    monkeypatch.setattr(composition, "OllamaStageClassifier", FakeClassifier)
+
+    use_case = composition.update_application_stage()
+
+    settings = seen["settings"]
+    assert settings.ollama_url == composition.OLLAMA_URL  # type: ignore[attr-defined]
+    assert settings.model == composition.CHAT_MODEL  # type: ignore[attr-defined]
+    assert callable(use_case)
+
+
+def test_build_application_board_factory_returns_empty_board(project: Path) -> None:
+    board = composition.build_application_board()(BuildApplicationBoard())
+
+    assert len(board.columns) == 5
+    assert board.follow_ups == ()
 
 
 @pytest.mark.parametrize("bad_id", ["", " ", "12 3", " 123", "123 ", "\t"])
@@ -968,3 +1053,351 @@ def test_technical_error_text_points_nowhere() -> None:
 
     for place in ("terminal", "kernel", "log", "consola", "traza", "trace"):
         assert place not in text
+
+
+def _track(monkeypatch: pytest.MonkeyPatch, linkedin_id: str, title: str = "T") -> None:
+    class Memory:
+        def find_offer(self, offer_id: str) -> RememberedOffer:
+            return RememberedOffer(offer_id, title, "Acme", "https://x.test/1")
+
+    use_memory(monkeypatch, Memory())
+    composition.mark_offer_applied(linkedin_id)
+
+
+def test_mark_offer_applied_reports_tracking_stage(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_memory(monkeypatch, FakeOfferMemory())
+
+    text = composition.mark_offer_applied("5")
+
+    assert "Está en el seguimiento, en la etapa Solicitada." in text
+    assert "seguimiento" not in composition.mark_offer_rejected("6")
+
+
+def test_update_application_from_message_reports_stage(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _track(monkeypatch, "5")
+
+    class Classifier:
+        def __init__(self, settings: object) -> None: ...
+
+        def classify(self, message: str) -> StageReading:
+            return StageReading(ApplicationStage.INTERVIEW, NextStep.PREPARE_INTERVIEW)
+
+    monkeypatch.setattr(composition, "OllamaStageClassifier", Classifier)
+    prompts: list[str] = []
+
+    def read(prompt: str) -> str:
+        prompts.append(prompt)
+        return "MARCA-UNICA"
+
+    text = composition.update_application_from_message("5", read)
+    again = composition.update_application_from_message("5", read)
+
+    assert "Entrevista" in text
+    assert "preparar la entrevista" in text
+    assert "sin cambios" in again
+    assert "MARCA-UNICA" not in text + "".join(prompts)
+
+
+def test_update_application_from_message_rejects_bad_input(
+    project: Path,
+) -> None:
+    def read(prompt: str) -> str:
+        raise AssertionError("not asked")
+
+    assert composition.update_application_from_message("", read).startswith(
+        "invalid_offer_id:"
+    )
+    assert composition.update_application_from_message(" 1", read).startswith(
+        "invalid_offer_id:"
+    )
+    assert composition.update_application_from_message(
+        "1", lambda prompt: "  "
+    ).startswith("empty_message:")
+
+
+def test_update_application_from_message_reports_not_tracked_and_classifier(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = composition.update_application_from_message("9", lambda prompt: "hola")
+    assert text.startswith("application.linkedin_id.not_tracked:")
+
+    _track(monkeypatch, "9")
+
+    class Down:
+        def __init__(self, settings: object) -> None: ...
+
+        def classify(self, message: str) -> StageReading:
+            raise StageClassifierError("ollama_unavailable")
+
+    monkeypatch.setattr(composition, "OllamaStageClassifier", Down)
+    text = composition.update_application_from_message("9", lambda prompt: "hola")
+    assert text.startswith("ollama_unavailable:")
+
+
+def test_show_application_board_renders_escaped_html(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _track(monkeypatch, "7", title="<script>x</script>")
+
+    html_text = composition.show_application_board()._repr_html_()
+
+    assert "<script" not in html_text
+    assert "&lt;script&gt;" in html_text
+    assert html_text.count("<h4>") == 5
+    assert html_text.index("Últimos 7 días") < html_text.index("Solicitada (1)")
+    assert "Solicitada (1)" in html_text
+    assert "Rechazada (0)" in html_text
+
+
+def test_show_application_board_empty_and_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty = composition.show_application_board()._repr_html_()
+    assert empty.count("<h4>") == 5
+    assert "Seguimientos pendientes: 0" in empty
+
+    def failing(*args: object, **kwargs: object) -> object:
+        raise DomainError(
+            kind=ErrorKind.CONFLICT,
+            code="x.y.z",
+            message="<b>no</b>",
+            entity="x",
+            field="y",
+        )
+
+    monkeypatch.setattr(composition, "build_application_board", failing)
+    text = composition.show_application_board()._repr_html_()
+    assert "<b>" not in text
+    assert "&lt;b&gt;no&lt;/b&gt;" in text
+
+
+def test_format_application_board_blocks_unsafe_links() -> None:
+    card = BoardCard(
+        "1",
+        "",
+        "Acme",
+        'javascript:"x"',
+        ApplicationStage.APPLIED,
+        NextStep.NONE,
+        0,
+        False,
+    )
+    board = ApplicationBoard(
+        (BoardColumn(ApplicationStage.APPLIED, (card,)),),
+        (),
+        BoardSummary(0, 0, 0, 0, 0),
+    )
+
+    assert "href" not in composition.format_application_board(board)
+    assert "<strong>1</strong>" in composition.format_application_board(board)
+
+
+def _stage_classifier(monkeypatch: pytest.MonkeyPatch, outcome: object) -> list[str]:
+    seen: list[str] = []
+
+    class Classifier:
+        def __init__(self, settings: object) -> None: ...
+
+        def classify(self, message: str) -> StageReading:
+            seen.append(message)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome  # type: ignore[return-value]
+
+    monkeypatch.setattr(composition, "OllamaStageClassifier", Classifier)
+    return seen
+
+
+def test_update_from_message_hides_message(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    marker = "MARCA-UNICA-7731"
+    _track(monkeypatch, "5")
+    caplog.set_level(logging.DEBUG)
+    outcomes = [
+        StageReading(ApplicationStage.INTERVIEW, NextStep.PREPARE_INTERVIEW),
+        StageClassifierError("invalid_response"),
+        StageClassifierError("ollama_unavailable"),
+        StageReading(ApplicationStage.RESPONDED, NextStep.NONE),
+    ]
+    results = []
+    for outcome in outcomes:
+        _stage_classifier(monkeypatch, outcome)
+        results.append(
+            composition.update_application_from_message("5", lambda prompt: marker)
+        )
+    results.append(composition.update_application_from_message("77", lambda p: marker))
+    results.append(
+        composition.update_application_from_message("bad id", lambda p: marker)
+    )
+    board = composition.show_application_board()._repr_html_()
+
+    assert any(result.startswith("invalid_response:") for result in results)
+    assert any(result.startswith("application.stage.backwards:") for result in results)
+    assert marker not in "".join(results)
+    assert marker not in board
+    assert marker not in caplog.text
+    stored = b"".join(p.read_bytes() for p in (project / "data").glob("*"))
+    assert stored
+    assert marker.encode() not in stored
+
+
+def test_update_from_message_skips_model_on_bad_input(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _stage_classifier(
+        monkeypatch, StageReading(ApplicationStage.OFFER, NextStep.NONE)
+    )
+
+    assert composition.update_application_from_message(" ", lambda p: "x").startswith(
+        "invalid_offer_id:"
+    )
+    assert composition.update_application_from_message("1", lambda p: " \n").startswith(
+        "empty_message:"
+    )
+    assert composition.update_application_from_message("404", lambda p: "x").startswith(
+        "application.linkedin_id.not_tracked:"
+    )
+    assert seen == []
+
+
+def test_update_from_message_default_reader_is_getpass() -> None:
+    import getpass
+    import inspect
+
+    default = (
+        inspect.signature(composition.update_application_from_message)
+        .parameters["read_message"]
+        .default
+    )
+    assert default is getpass.getpass
+
+
+def _card(
+    linkedin_id: str, stage: ApplicationStage, days: int, **kw: object
+) -> BoardCard:
+    return BoardCard(
+        linkedin_id,
+        str(kw.get("title", f"Titulo {linkedin_id}")),
+        str(kw.get("company", f"Empresa {linkedin_id}")),
+        str(kw.get("url", f"https://www.linkedin.com/jobs/view/{linkedin_id}")),
+        stage,
+        NextStep.PREPARE_INTERVIEW,
+        days,
+        bool(kw.get("follow", False)),
+    )
+
+
+def test_board_html_has_columns_and_follow_ups_first() -> None:
+    a1 = _card("1", ApplicationStage.APPLIED, 9, follow=True)
+    a2 = _card("2", ApplicationStage.APPLIED, 2)
+    i3 = _card("3", ApplicationStage.INTERVIEW, 6, follow=True)
+    board = ApplicationBoard(
+        tuple(
+            BoardColumn(stage, cards)
+            for stage, cards in zip(
+                ApplicationStage,
+                [(a1, a2), (), (i3,), (), ()],
+                strict=True,
+            )
+        ),
+        (a1, i3),
+        BoardSummary(2, 0, 1, 0, 2),
+    )
+
+    text = composition.format_application_board(board)
+
+    labels = [
+        "Solicitada (2)",
+        "Respondida (0)",
+        "Entrevista (1)",
+        "Oferta (0)",
+        "Rechazada (0)",
+    ]
+    positions = [text.index(label) for label in labels]
+    assert positions == sorted(positions)
+    assert text.index("Seguimientos pendientes</h4>") < positions[0]
+    assert text.index("Últimos 7 días") < positions[0]
+    assert "solicitadas 2" in text
+    assert "entrevistas 1" in text
+    assert "Seguimientos pendientes: 2." in text
+    assert text.index("Titulo 1") < text.index("Titulo 2")
+    for fragment in ("Empresa 3", "preparar la entrevista", "6 días en la etapa"):
+        assert fragment in text
+    assert 'href="https://www.linkedin.com/jobs/view/3"' in text
+
+
+def test_board_html_escapes_text() -> None:
+    card = _card(
+        "1",
+        ApplicationStage.APPLIED,
+        0,
+        title="<script>alert(1)</script>",
+        company='<img src=x onerror="y">',
+        url='https://x.test/?a="><script>z</script>',
+        follow=True,
+    )
+    board = ApplicationBoard(
+        (BoardColumn(ApplicationStage.APPLIED, (card,)),),
+        (card,),
+        BoardSummary(1, 0, 0, 0, 1),
+    )
+
+    text = composition.format_application_board(board)
+
+    assert "<script" not in text
+    assert "<img" not in text
+    assert "&lt;script&gt;" in text
+    assert "&quot;" in text
+
+
+def test_board_html_has_no_scripts_or_external_resources(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _track(monkeypatch, "1")
+    text = composition.show_application_board()._repr_html_()
+
+    for forbidden in ("<script", "<link", "<img", "<iframe", "src=", "@import", "url("):
+        assert forbidden not in text
+
+
+def test_board_html_card_without_title_shows_id() -> None:
+    card = _card("42", ApplicationStage.OFFER, 1, title="")
+    board = ApplicationBoard(
+        (BoardColumn(ApplicationStage.OFFER, (card,)),), (), BoardSummary(0, 0, 0, 1, 0)
+    )
+
+    assert "<strong>42</strong>" in composition.format_application_board(board)
+
+
+def test_show_application_board_error_is_escaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing(*args: object, **kwargs: object) -> object:
+        raise DomainError(
+            kind=ErrorKind.CONFLICT,
+            code="x.y.z",
+            message="<b>no</b>",
+            entity="x",
+            field="y",
+        )
+
+    monkeypatch.setattr(composition, "build_application_board", failing)
+
+    text = composition.show_application_board()._repr_html_()
+
+    assert "x.y.z:" in text
+    assert "&lt;b&gt;no&lt;/b&gt;" in text
+
+
+def test_describe_error_knows_stage_classifier_error() -> None:
+    text = composition.describe_error(StageClassifierError("model_not_found"))
+
+    assert text.startswith("model_not_found:")
+    assert text != composition.TECHNICAL_ERROR_TEXT

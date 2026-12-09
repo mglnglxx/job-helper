@@ -64,3 +64,32 @@ def test_factory_builds_conflict_errors(reason):
     assert error.entity == "run"
     assert error.field == "emergency_stop"
     assert "run.emergency_stop" in error.message
+
+
+@pytest.mark.parametrize(
+    ("label", "reason", "kind", "entity", "field"),
+    [
+        (
+            "application.linkedin_id",
+            "not_tracked",
+            ErrorKind.NOT_FOUND,
+            "application",
+            "linkedin_id",
+        ),
+        (
+            "application.stage",
+            "backwards",
+            ErrorKind.CONFLICT,
+            "application",
+            "stage",
+        ),
+    ],
+)
+def test_factory_builds_tracking_errors(label, reason, kind, entity, field):
+    error = domain_error(label, reason)
+
+    assert error.kind is kind
+    assert error.code == f"{label}.{reason}"
+    assert error.entity == entity
+    assert error.field == field
+    assert label in error.message
