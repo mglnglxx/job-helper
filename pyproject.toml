@@ -6,6 +6,7 @@ requires-python = "==3.13.*"
 dependencies = [
     "playwright==1.65.2",
     "jupyter==1.1.1",
+    "ipywidgets==8.1.9",
     "pydantic==2.14.4",
     "pyyaml==6.0.4",
     "langgraph-checkpoint-sqlite==3.1.3",
@@ -32,11 +33,31 @@ name = "Capas"
 type = "layers"
 layers = [
     "job_helper.composition",
+    "job_helper.presentation",
     "job_helper.infrastructure",
     "job_helper.application",
     "job_helper.domain",
     "job_helper.shared",
 ]
+
+[[tool.importlinter.contracts]]
+name = "Presentación sin dependencias de capas internas"
+type = "forbidden"
+source_modules = ["job_helper.presentation"]
+forbidden_modules = [
+    "job_helper.infrastructure",
+    "job_helper.application",
+    "job_helper.domain",
+    "job_helper.shared",
+]
+
+[[tool.importlinter.contracts]]
+name = "Sin ipywidgets fuera de presentation"
+type = "forbidden"
+source_modules = ["job_helper"]
+forbidden_modules = ["ipywidgets"]
+ignore_imports = ["job_helper.presentation.** -> ipywidgets"]
+allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
 name = "Sin PyYAML fuera de storage"

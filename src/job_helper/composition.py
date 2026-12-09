@@ -1,10 +1,12 @@
+import asyncio
 import getpass
 import html
 import os
 import random
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
 from job_helper.application.build_application_board import (
@@ -24,11 +26,16 @@ from job_helper.application.forget_old_offers import (
     ForgottenOffers,
     make_forget_old_offers,
 )
+from job_helper.application.list_preparation_offers import (
+    ListPreparationOffers,
+    make_list_preparation_offers,
+)
 from job_helper.application.mark_offer import (
     MarkedOffer,
     MarkOffer,
     make_mark_offer,
 )
+from job_helper.application.ports import OfferChoice
 from job_helper.application.prepare_application_brief import (
     PrepareApplicationBrief,
     PreparedBrief,
@@ -91,16 +98,18 @@ from job_helper.infrastructure.storage.run_log_file import RunLogFile
 from job_helper.infrastructure.storage.tracked_application_store import (
     SqliteTrackedApplicationStore,
 )
+from job_helper.presentation import notebook
 from job_helper.shared.errors import DomainError
 
 CHROME_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 CHROME_PROFILE_DIR = Path(".job-helper/chrome-profile")
 CHROME_PORT_FILE = Path("data/chrome-port")
 EMERGENCY_LOCK_FILE = Path("data/emergency-stop.lock")
-SIGNAL_RECOVERY_TEXT = (
+_SIGNAL_RECOVERY_STEPS = (
     "La verificación puede ser invisible. Usa la ventana de Chrome que sigue abierta; "
-    f"después cierra Chrome, borra {EMERGENCY_LOCK_FILE} y vuelve a ejecutar la celda."
+    f"después cierra Chrome, borra {EMERGENCY_LOCK_FILE} y"
 )
+SIGNAL_RECOVERY_TEXT = f"{_SIGNAL_RECOVERY_STEPS} vuelve a ejecutar la celda."
 RUN_LOG_DIR = Path("data/runs")
 PROFILE_FILE = Path("profile.md")
 CRITERIA_FILE = Path("criteria.yaml")
@@ -145,6 +154,8 @@ SCORE_LABELS = (
     ("company_trust", "confianza en la empresa"),
     ("company_size", "tamaño de la empresa"),
 )
+# El cliente local de memoria conserva sus conexiones en el hilo que las abre.
+_NOTEBOOK_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 
 
 def chrome_session() -> ChromeSession:
@@ -246,6 +257,15 @@ def prepare_application_brief() -> Callable[[PrepareApplicationBrief], PreparedB
     )
 
 
+def list_preparation_offers() -> Callable[
+    [ListPreparationOffers], tuple[OfferChoice, ...]
+]:
+    return make_list_preparation_offers(
+        memory=_semantic_memory(),
+        applications=SqliteTrackedApplicationStore(OFFER_STATE_FILE),
+    )
+
+
 def build_application_board() -> Callable[[BuildApplicationBoard], ApplicationBoard]:
     return make_build_application_board(
         applications=SqliteTrackedApplicationStore(OFFER_STATE_FILE),
@@ -304,9 +324,11 @@ def _is_signal_stop(error: BaseException) -> bool:
     return isinstance(error, DomainError) and error.code in _SIGNAL_STOP_CODES
 
 
-def describe_error(error: Exception) -> str:
+def describe_error(
+    error: Exception, *, signal_recovery: str = SIGNAL_RECOVERY_TEXT
+) -> str:
     if _is_signal_stop(error):
-        return f"{error.code}: {error.message} {SIGNAL_RECOVERY_TEXT}"
+        return f"{error.code}: {error.message} {signal_recovery}"
     if isinstance(error, DomainError):
         return f"{error.code}: {error.message}"
     if isinstance(
@@ -325,6 +347,10 @@ def describe_error(error: Exception) -> str:
 
 
 def check_requirements(start: Path | None = None) -> str:
+    return _NOTEBOOK_EXECUTOR.submit(_check_requirements, start).result()
+
+
+def _check_requirements(start: Path | None) -> str:
     try:
         root = find_project_root(start or Path.cwd())
         if root is None:
@@ -429,7 +455,9 @@ def mark_offer_rejected(linkedin_id: str) -> str:
         return describe_error(error)
 
 
-def mark_offer_applied(linkedin_id: str) -> str:
+def mark_offer_applied(
+    linkedin_id: str, *, brief_hint: str = "Ábrela con show_application_brief."
+) -> str:
     try:
         text = _mark(linkedin_id, OfferStatus.APPLIED)
     except Exception as error:  # noqa: BLE001
@@ -441,7 +469,7 @@ def mark_offer_applied(linkedin_id: str) -> str:
         return (
             f"{text} No se pudo generar la hoja de preparación. {describe_error(error)}"
         )
-    return f"{text} Hoja lista. Ábrela con show_application_brief."
+    return f"{text} Hoja lista. {brief_hint}"
 
 
 def forget_old_offers_now() -> str:
@@ -573,10 +601,93 @@ def format_application_brief(prepared: PreparedBrief) -> str:
     return "".join(parts)
 
 
-def show_application_brief(linkedin_id: str) -> ApplicationBriefHtml:
+def show_application_brief(
+    linkedin_id: str, *, include_remembered: bool = False
+) -> ApplicationBriefHtml:
     try:
         _check_offer_id(linkedin_id)
-        prepared = prepare_application_brief()(PrepareApplicationBrief(linkedin_id))
+        prepared = prepare_application_brief()(
+            PrepareApplicationBrief(linkedin_id, include_remembered=include_remembered)
+        )
         return ApplicationBriefHtml(format_application_brief(prepared))
     except Exception as error:  # noqa: BLE001
         return ApplicationBriefHtml(f"<p>{html.escape(describe_error(error))}</p>")
+
+
+async def _run_notebook_operation[Result](operation: Callable[[], Result]) -> Result:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_NOTEBOOK_EXECUTOR, operation)
+
+
+def _offer_option(linkedin_id: str, title: str, company: str) -> tuple[str, str]:
+    label = f"{title or 'Oferta sin título'} — {company or 'Empresa sin indicar'}"
+    return label, linkedin_id
+
+
+def show_daily_shortlist_interface() -> notebook.VBox:
+    async def search() -> tuple[str, notebook.OfferOptions]:
+        shortlist = await _run_notebook_operation(
+            lambda: asyncio.run(run_daily_shortlist())
+        )
+        options = tuple(
+            _offer_option(item.offer.linkedin_id, item.offer.title, item.offer.company)
+            for item in shortlist.offers
+        )
+        return format_daily_shortlist(shortlist), options
+
+    return notebook.make_daily_shortlist_interface(
+        search=search,
+        reject=lambda linkedin_id: _run_notebook_operation(
+            partial(mark_offer_rejected, linkedin_id)
+        ),
+        mark_applied=lambda linkedin_id: _run_notebook_operation(
+            partial(
+                mark_offer_applied,
+                linkedin_id,
+                brief_hint="Ábrela desde el notebook de preparación.",
+            )
+        ),
+        forget=lambda: _run_notebook_operation(forget_old_offers_now),
+        describe_error=partial(
+            describe_error,
+            signal_recovery=f"{_SIGNAL_RECOVERY_STEPS} pulsa «Buscar ofertas» otra vez.",
+        ),
+    )
+
+
+def show_applications_interface() -> notebook.VBox:
+    def read_board() -> tuple[ApplicationBoardHtml, notebook.OfferOptions]:
+        board = build_application_board()(BuildApplicationBoard())
+        options = tuple(
+            _offer_option(card.linkedin_id, card.title, card.company)
+            for column in board.columns
+            for card in column.cards
+        )
+        return ApplicationBoardHtml(format_application_board(board)), options
+
+    def update(linkedin_id: str, message: str) -> Awaitable[str]:
+        return _run_notebook_operation(
+            partial(update_application_from_message, linkedin_id, lambda _: message)
+        )
+
+    return notebook.make_applications_interface(
+        read_board=lambda: _run_notebook_operation(read_board),
+        update=update,
+        describe_error=describe_error,
+    )
+
+
+def show_prepare_application_interface() -> notebook.VBox:
+    def read_options() -> notebook.OfferOptions:
+        return tuple(
+            _offer_option(offer.linkedin_id, offer.title, offer.company)
+            for offer in list_preparation_offers()(ListPreparationOffers())
+        )
+
+    return notebook.make_prepare_application_interface(
+        read_options=lambda: _run_notebook_operation(read_options),
+        show_brief=lambda linkedin_id: _run_notebook_operation(
+            partial(show_application_brief, linkedin_id, include_remembered=True)
+        ),
+        describe_error=describe_error,
+    )

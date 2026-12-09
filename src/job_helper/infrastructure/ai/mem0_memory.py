@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from job_helper.application.ports import OfferMemoryRecord, RememberedOffer
+from job_helper.application.ports import OfferChoice, OfferMemoryRecord, RememberedOffer
 
 COLLECTION_NAME = "job_helper"
 USER_ID = "job-helper"
@@ -16,6 +16,7 @@ QDRANT_DIR = "mem0-qdrant"
 HISTORY_DB = "mem0_history.db"
 MEM0_DIR = "mem0"
 FORGET_BATCH_SIZE = 100
+OFFER_LIST_BATCH_SIZE = 100
 PROFILE_KIND = "profile"
 OFFER_KIND = "offer"
 
@@ -219,6 +220,29 @@ class Mem0SemanticMemory:
                 url=str(metadata.get("url", "")),
                 description=description,
             )
+
+    def list_offers(self) -> tuple[OfferChoice, ...]:
+        client = self._client()
+        filters = {"user_id": USER_ID, "kind": OFFER_KIND}
+        limit = OFFER_LIST_BATCH_SIZE
+        with self._memory_failures():
+            while True:
+                results = client.get_all(filters=filters, top_k=limit)["results"]
+                if len(results) < limit:
+                    break
+                limit *= 2
+
+            choices = []
+            for result in results:
+                metadata = result["metadata"]
+                choices.append(
+                    OfferChoice(
+                        linkedin_id=str(metadata["linkedin_id"]),
+                        title=str(metadata["title"]),
+                        company=str(metadata["company"]),
+                    )
+                )
+            return tuple(choices)
 
     def _client(self) -> Any:
         if self._memory is not None:

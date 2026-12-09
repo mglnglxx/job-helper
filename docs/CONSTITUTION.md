@@ -15,7 +15,7 @@ Entran:
 - la puntuación de cada oferta, de 0 a 100, que job-helper calcula de forma determinista con los pesos de `scoring.rubric`, sin modelo;
 - la visita a los perfiles asociados a una oferta que encaja;
 - el seguimiento de las solicitudes que la persona marca como solicitadas en job-helper, con su etapa, su siguiente paso, los recordatorios y el tablero;
-- una hoja de preparación para la primera llamada de cada solicitud.
+- una hoja de preparación para la primera llamada de cada solicitud. La persona también puede generar la hoja para una oferta guardada en la memoria semántica antes de solicitarla.
 
 Quedan fuera:
 
@@ -62,7 +62,7 @@ Ese estado, ese perfil y esa memoria los trata la propia persona usuaria, en su 
 
 Al marcar una oferta como solicitada, job-helper la da de alta en el seguimiento, en `data/offer-state.sqlite` y en un espacio propio, aparte del estado de las ofertas. De cada solicitud guarda solo el ID de LinkedIn, el título, la empresa y la URL que la memoria semántica tiene de esa oferta en ese momento, y sus cambios: etapa, siguiente paso y fecha. Sirven para mostrar el tablero y calcular los recordatorios. No guarda nombres ni correos de reclutadores, el texto pegado ni la respuesta del modelo. Las solicitudes se conservan hasta que la persona borra el fichero: job-helper no las borra ni las recorta.
 
-Para actualizar una solicitud, la persona pega un correo o una nota que ha recibido, con una entrada oculta. Ese texto puede traer el nombre o el correo de quien lo escribió. Solo vive en memoria durante la llamada y solo llega al modelo del Ollama local, que devuelve una etapa y un siguiente paso de dos listas cerradas. No va al almacén, a un log, a la memoria semántica, a un mensaje de error ni a ningún fichero.
+Para actualizar una solicitud, la persona pega un correo o una nota en un campo multilínea del notebook local. El texto se ve mientras lo escribe y el campo se vacía al enviarlo. Ese texto puede traer el nombre o el correo de quien lo escribió. Solo vive en memoria mientras se edita y durante la llamada al modelo del Ollama local, que devuelve una etapa y un siguiente paso de dos listas cerradas. El texto queda fuera del almacén, los logs, la memoria semántica, los mensajes de error, las salidas y el estado guardado del notebook y cualquier otro fichero.
 
 El seguimiento y el texto pegado los trata la propia persona usuaria, en su ordenador y para su búsqueda de empleo: quedan en la excepción doméstica (RGPD 2.2.c, considerando 18). El texto pegado es correspondencia personal, y la excepción vale para él mientras se cumplan cuatro condiciones: solo llega al Ollama local, no se guarda en ningún sitio, solo sirve a la búsqueda de empleo de quien usa la herramienta y nadie más accede a él. Si se rompe una, el texto necesita la base del interés legítimo (RGPD 6.1.f) y una nota que sustituya a informar a quien lo escribió (RGPD 14.5.b), como el nombre de contratación.
 
