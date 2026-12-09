@@ -110,6 +110,11 @@ CHAT_MODEL = "qwen3:4b-instruct"
 EMBEDDING_MODEL = "nomic-embed-text"
 EMBEDDING_DIMS = 768
 MEMORY_DATA_DIR = Path("data")
+OFFER_STATUS_LABELS = {
+    OfferStatus.SEEN: "vista",
+    OfferStatus.REJECTED: "rechazada",
+    OfferStatus.APPLIED: "solicitada",
+}
 STAGE_LABELS = {
     ApplicationStage.APPLIED: "Solicitada",
     ApplicationStage.RESPONDED: "Respondida",
@@ -409,7 +414,8 @@ def _check_offer_id(linkedin_id: str) -> None:
 def _mark(linkedin_id: str, status: OfferStatus) -> str:
     _check_offer_id(linkedin_id)
     marked = mark_offer()(MarkOffer(linkedin_id, status))
-    text = f"Oferta {marked.linkedin_id} marcada como {marked.status.value}."
+    label = OFFER_STATUS_LABELS[marked.status]
+    text = f"Oferta {marked.linkedin_id} marcada como {label}."
     if marked.tracking_stage is not None:
         stage = STAGE_LABELS[marked.tracking_stage]
         text += f" Está en el seguimiento, en la etapa {stage}."

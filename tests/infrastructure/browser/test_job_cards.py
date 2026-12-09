@@ -99,6 +99,22 @@ def test_card_without_third_text_has_no_location():
     assert offer.modality is Modality.UNKNOWN
 
 
+def test_card_without_title_reads_company_and_second_text_location():
+    company_and_location = "<p>Empresa Ficticia</p><p>Madrid (Híbrido)</p>"
+    html = card(company_and_location, "1") + card(
+        company_and_location + "<p>Publicada hace 2 horas</p>", "2"
+    )
+
+    offers = parse_job_cards(html)
+
+    assert [offer.linkedin_id for offer in offers] == ["1", "2"]
+    for offer in offers:
+        assert offer.title == ""
+        assert offer.company == "Empresa Ficticia"
+        assert offer.location == "Madrid"
+        assert offer.modality is Modality.HYBRID
+
+
 def test_void_elements_do_not_shift_visible_text():
     offer = offers_by_id()["1002"]
 

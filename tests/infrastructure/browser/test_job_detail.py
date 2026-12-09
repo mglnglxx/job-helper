@@ -20,6 +20,151 @@ def test_detail_reads_description_and_first_hiring_contact():
     assert detail.hiring_contact == "Ana Inventada"
 
 
+def test_detail_reads_company_and_title_from_lazy_column_header():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/"><span>Empresa Ficticia</span></a>'
+        "<p hidden>Texto de plantilla</p><p>Ingeniera de datos</p>"
+        "<p>Madrid, España</p></div>"
+        '<div data-testid="expandable-text-box"><p>Descripción de prueba</p></div>'
+        "</div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title == "Ingeniera de datos"
+    assert detail.company == "Empresa Ficticia"
+    assert detail.description == "Descripción de prueba"
+
+
+def test_detail_header_fields_ignore_nested_complementary_content():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/">  Empresa '
+        '<span>\n  Ficticia <span role="complementary"><strong>Otra empresa</strong></span>'
+        "<strong>  de prueba </strong></span></a>"
+        "<p>  Ingeniera <span><strong> de </strong>"
+        '<span role="complementary"><strong>otra oferta</strong></span>'
+        "\n  datos </span></p><p>Madrid, España</p></div>"
+        '<div data-testid="expandable-text-box"><p>Descripción de prueba</p></div>'
+        "</div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title == "Ingeniera de datos"
+    assert detail.company == "Empresa Ficticia de prueba"
+
+
+def test_detail_without_visible_company_text_keeps_title():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/" aria-label="Empresa Ficticia"></a>'
+        "<p>Ingeniera de datos</p><p>Madrid, España</p></div></div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title == "Ingeniera de datos"
+    assert detail.company is None
+
+
+def test_detail_without_title_keeps_company_and_skips_location():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/">Empresa Ficticia</a>'
+        "<address>Madrid, España</address></div></div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title is None
+    assert detail.company == "Empresa Ficticia"
+
+
+def test_detail_does_not_use_lone_unmarked_location_as_title():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/">Empresa Ficticia</a>'
+        "<p>Madrid, España</p></div>"
+        '<div data-testid="expandable-text-box"><p>Descripción de prueba</p></div>'
+        "</div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title is None
+    assert detail.company == "Empresa Ficticia"
+
+
+def test_detail_title_keeps_visible_abbreviation():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/">Empresa Ficticia</a>'
+        '<p>  Especialista en <abbr title="inteligencia artificial"> IA </abbr>'
+        '<span role="complementary">Otra oferta</span>\n aplicada </p>'
+        "<p>Madrid, España</p></div></div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title == "Especialista en IA aplicada"
+    assert detail.company == "Empresa Ficticia"
+
+
+def test_detail_header_ends_at_hiring_heading_inside_button():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/">Empresa Ficticia</a></div>'
+        '<section><button type="button"><span>Conoce al equipo de contratación</span>'
+        "</button><div><span>Ana Inventada</span><span>Selección de personal</span></div>"
+        "</section>"
+        '<div data-testid="expandable-text-box"><p>Descripción de prueba</p>'
+        "<p>Segunda línea</p></div></div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title is None
+    assert detail.company == "Empresa Ficticia"
+    assert detail.description == "Descripción de prueba\nSegunda línea"
+    assert detail.hiring_contact == "Ana Inventada"
+
+
+def test_detail_header_ends_at_body_heading_inside_button():
+    html = (
+        '<div data-view-name="job-detail-page"><div data-testid="lazy-column">'
+        '<div><a href="/company/empresa-ficticia/">Empresa Ficticia</a></div>'
+        '<section><button type="button"><span>About the job</span></button>'
+        "<div><span>Jornada completa</span></div>"
+        '<div data-testid="expandable-text-box"><p>Descripción de prueba</p>'
+        "<p>Segunda línea</p></div></section></div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail.title is None
+    assert detail.company == "Empresa Ficticia"
+    assert detail.description == "Descripción de prueba\nSegunda línea"
+    assert detail.hiring_contact is None
+
+
+def test_detail_without_header_ignores_company_in_related_offers():
+    html = (
+        '<div data-view-name="job-detail-page">'
+        '<div role="complementary" aria-label="Ofertas relacionadas">'
+        '<a href="/company/otra-ficticia/">Otra Ficticia</a>'
+        "<p>Ingeniera de sistemas</p></div>"
+        '<div data-testid="lazy-column">'
+        '<div data-testid="expandable-text-box"><p>Descripción de prueba</p></div>'
+        "</div></div>"
+    )
+
+    detail = parse_job_detail(html)
+
+    assert detail == OfferDetail(description="Descripción de prueba")
+
+
 def test_detail_without_hiring_team_has_no_contact():
     html = (
         '<main><section><h2>About the job</h2><div data-testid="expandable-text-box">'

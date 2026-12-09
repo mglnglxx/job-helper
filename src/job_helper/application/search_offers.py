@@ -115,7 +115,7 @@ def make_search_offers(
                     if budget.offers_limit_reached:
                         break
                     considered.add(card.linkedin_id)
-                    if find_exclusion(card, criteria) is not None:
+                    if find_exclusion(replace(card, title=""), criteria) is not None:
                         continue
                     try:
                         await search_page.open_offer(card.linkedin_id)
@@ -134,6 +134,10 @@ def make_search_offers(
                     run.check_signal(await search_page.read_signal())
                     offer = replace(
                         card,
+                        title=detail.title if detail.title is not None else card.title,
+                        company=detail.company
+                        if detail.company is not None
+                        else card.company,
                         description=detail.description,
                         employee_range=detail.employee_range,
                         founded_year=detail.founded_year,
