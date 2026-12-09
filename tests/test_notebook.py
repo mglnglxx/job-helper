@@ -106,3 +106,22 @@ def test_notebook_calls_new_cells_once(notebook):
     index = "".join(notebook["cells"][0]["source"])
     assert "7. Actualizar" in index
     assert "8. Mostrar" in index
+
+
+def test_brief_cell_calls_show_application_brief_once(notebook):
+    sources = _code_sources(notebook)
+    assert len(sources) == 9
+    assert sources[-2] == "show_application_board()"
+    assert sources[-1] == 'linkedin_id = ""\nshow_application_brief(linkedin_id)'
+    assert "show_application_brief" in _names_in(_parse(sources[0]))
+    calls = [
+        node
+        for source in sources
+        for node in ast.walk(_parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "show_application_brief"
+    ]
+    assert len(calls) == 1
+    assert "9. Ver la hoja de preparación" in "".join(notebook["cells"][0]["source"])
+    assert "".join(notebook["cells"][4]["source"]).startswith("Las seis celdas")

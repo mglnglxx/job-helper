@@ -9,7 +9,7 @@ Estas rutas son la referencia para ubicar ficheros.
 | Presentación | `notebooks/*.ipynb` | Celdas delgadas: validan la forma, piden el caso de uso a `composition.py` y muestran el resultado. |
 | Aplicación | `src/job_helper/application/` | Un caso de uso por fichero, con su comando y sus DTO de salida. Los puertos, en `ports.py`; los DTO que los cruzan, ahí o en un fichero propio como `run_log.py`. |
 | Dominio | `src/job_helper/domain/` | Reglas de negocio, value objects y el catálogo de errores de negocio (`errors.py`). |
-| Infraestructura | `src/job_helper/infrastructure/` | `browser/`: Chrome por CDP y LinkedIn con Playwright. `storage/`: ficheros de la persona, logs, bloqueo, y estado de ofertas y seguimiento de las solicitudes en SQLite, en el mismo fichero y en espacios de nombres distintos. `ai/`: memoria semántica con Mem0, Qdrant embebido y Ollama, y clasificador de etapas de una solicitud con Ollama. Cada adaptador implementa un puerto de `application/`, salvo las excepciones de abajo. |
+| Infraestructura | `src/job_helper/infrastructure/` | `browser/` abre Chrome por CDP y lee LinkedIn con Playwright. `storage/` contiene los ficheros de la persona, el bloqueo y los logs. Guarda el estado de las ofertas, el seguimiento y las hojas de preparación en el mismo fichero SQLite, en espacios de nombres distintos. `ai/` contiene la memoria semántica con Mem0, Qdrant embebido y Ollama, el clasificador de etapas y el generador de hojas con Ollama. Cada adaptador implementa un puerto de `application/`, salvo las excepciones de abajo. |
 | Shared | `src/job_helper/shared/` | Piezas sin negocio, como el tipo de error. |
 | Platform | — | Sin uso. Si hace falta, `src/job_helper/platform/`. |
 | Raíz de composición | `src/job_helper/composition.py` | Crea las implementaciones y las inyecta en los casos de uso. Las rutas de datos son relativas al directorio de trabajo. Hay un único cliente de memoria semántica por proceso, porque Qdrant embebido bloquea su carpeta. |
@@ -35,6 +35,7 @@ Estas rutas son la referencia para ubicar ficheros.
 - Se entregan como excepciones (R-ERR-05).
 - `DomainError` y `ErrorKind`, en `shared/errors.py`; el catálogo de etiquetas y códigos y su fábrica, en `domain/errors.py` (R-SHR-02). `kind`: VALIDATION, NOT_FOUND y CONFLICT.
 - Los fallos de infraestructura son errores técnicos, fuera del catálogo (R-INF-03). Un adaptador que traduce un fallo lanza su propio error con un `reason` estable y, si la hay, la excepción original como causa (R-ERR-03).
+- `OllamaBriefGenerator` traduce sus fallos a `BriefGeneratorError` con un motivo fijo. Se aplica la excepción a R-ERR-03 descrita abajo.
 - Quien muestra un error enseña `reason` y el mensaje, no la causa (R-ERR-12). Ni mensajes ni logs llevan secretos ni datos personales (R-ERR-16).
 
 ## Verificación de fronteras
@@ -57,5 +58,8 @@ Estas rutas son la referencia para ubicar ficheros.
 | R-APL-04 | `build_daily_shortlist` recibe `start_run` y `search_offers` inyectados y los llama. | Reutiliza la búsqueda con su presupuesto y sus frenos en vez de repetirla. |
 | R-APL-02 | `start_run` devuelve una `ActiveRun` con estado, usada con `with`, en vez de un DTO. | La ejecución se registra paso a paso mientras ocurre. |
 | R-EST-06 | `uv run lint-imports` corre en local y un test comprueba los imports del notebook. | No hay integración continua e import-linter no lee `.ipynb`. |
-| R-PRE-05 | `composition.py` lleva las funciones del notebook: comprueban los requisitos, lanzan la lista, piden con entrada oculta el mensaje que actualiza una solicitud, convierten en texto la lista y los errores, y generan el HTML del tablero. | El notebook solo importa la composición; así tienen tests. |
+| R-PRE-03 | `mark_offer_applied` llama primero a `mark_offer` y después a `prepare_application_brief` si el marcado sale bien. | El marcado y el alta quedan guardados aunque falle la preparación. La celda muestra el resultado de ambos pasos. |
+| R-PRE-05 | Las funciones del notebook en `composition.py` comprueban los requisitos, lanzan la lista, piden con entrada oculta el mensaje que actualiza una solicitud, convierten en texto la lista y los errores, y generan el HTML del tablero y de la hoja. | El notebook solo importa la composición. Las funciones tienen tests fuera del notebook. |
 | R-ERR-03 | `OllamaStageClassifier` lanza `StageClassifierError("invalid_response")` sin causa ni contexto. | La respuesta del modelo puede repetir el texto pegado, que no debe llegar a la traza. Los demás motivos conservan la causa. |
+| R-ERR-03 | `OllamaBriefGenerator` lanza `BriefGeneratorError` con su motivo y omite la excepción del cliente en la traza. | Tanto el cuerpo de una respuesta inválida como los errores del cliente pueden repetir texto del perfil o de la oferta. |
+| R-ERR-03 | Ante un error de decodificación, `ProfileFile` lanza `ProfileFileError` con el motivo `unreadable` y omite la causa. | El error de decodificación contiene los bytes del perfil. |

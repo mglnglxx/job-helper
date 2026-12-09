@@ -30,9 +30,19 @@ class FakeApplications:
         return self.items
 
 
-def build(*items):
+class FakeBriefs:
+    def __init__(self, ids):
+        self.ids = frozenset(ids)
+
+    def list_ids(self):
+        return self.ids
+
+
+def build(*items, ready=()):
     return make_build_application_board(
-        applications=FakeApplications(*items), clock=lambda: NOW
+        applications=FakeApplications(*items),
+        briefs=FakeBriefs(ready),
+        clock=lambda: NOW,
     )(BuildApplicationBoard())
 
 
@@ -80,3 +90,17 @@ def test_empty_board_has_five_empty_columns_and_zero_summary():
     assert all(column.cards == () for column in board.columns)
     assert board.follow_ups == ()
     assert board.summary == BoardSummary(0, 0, 0, 0, 0)
+
+
+def test_cards_mark_brief_ready():
+    board = build(
+        tracked("1", ApplicationStage.APPLIED, 9),
+        tracked("2", ApplicationStage.APPLIED, 8),
+        ready={"1", "unknown"},
+    )
+
+    for cards in (board.columns[0].cards, board.follow_ups):
+        assert [(card.linkedin_id, card.brief_ready) for card in cards] == [
+            ("1", True),
+            ("2", False),
+        ]

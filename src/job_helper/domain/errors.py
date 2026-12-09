@@ -40,6 +40,11 @@ _REASONS = MappingProxyType(
         "backwards": _Reason(
             ErrorKind.CONFLICT, "{label} no puede volver a una etapa anterior."
         ),
+        "offer_not_in_memory": _Reason(
+            ErrorKind.NOT_FOUND,
+            "{label} no está en la memoria de ofertas: no hay datos para preparar "
+            "su hoja.",
+        ),
     }
 )
 
@@ -50,6 +55,7 @@ _LABELS = frozenset(
         "run.emergency_stop",
         "application.linkedin_id",
         "application.stage",
+        "application_brief.linkedin_id",
     }
 )
 

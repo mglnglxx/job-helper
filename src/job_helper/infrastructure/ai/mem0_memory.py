@@ -207,11 +207,17 @@ class Mem0SemanticMemory:
             if not results:
                 return None
             metadata = results[0].get("metadata") or {}
+            title = str(metadata.get("title", ""))
+            company = str(metadata.get("company", ""))
+            text = str(results[0].get("memory") or "")
+            prefix = f"{title}\n{company}\n\n"
+            description = text.removeprefix(prefix)
             return RememberedOffer(
                 linkedin_id=linkedin_id,
-                title=str(metadata.get("title", "")),
-                company=str(metadata.get("company", "")),
+                title=title,
+                company=company,
                 url=str(metadata.get("url", "")),
+                description=description,
             )
 
     def _client(self) -> Any:

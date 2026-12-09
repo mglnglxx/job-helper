@@ -4,11 +4,11 @@ Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de Lin
 
 El repositorio contiene el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. Cada capa tiene:
 
-- Dominio: la oferta y sus estados (vista, rechazada o solicitada), los criterios, el filtro de exclusión y la deduplicación por ID de LinkedIn, que descartan ofertas antes de puntuarlas, y la puntuación de cada oferta. También el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados, las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y los términos del stack que salen del perfil. Calcula además las pausas humanas (el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto) y el plan de escritura humana de un texto. Fija también el plazo de 30 días de las ofertas en la memoria semántica. También lleva el seguimiento de las solicitudes: sus etapas y siguientes pasos, cómo avanzan, los recordatorios y el resumen de los últimos 7 días.
-- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria, `mark_offer` marca una oferta como vista, rechazada o solicitada y da de alta la solicitada en el seguimiento, `forget_old_offers` olvida las ofertas antiguas de la memoria semántica, `update_application_stage` actualiza una solicitud a partir de un correo o una nota y `build_application_board` arma el tablero del seguimiento.
+- Dominio: la oferta y sus estados (vista, rechazada o solicitada), los criterios, el filtro de exclusión y la deduplicación por ID de LinkedIn, que descartan ofertas antes de puntuarlas, y la puntuación de cada oferta. También el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados, las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y los términos del stack que salen del perfil. Calcula además las pausas humanas (el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto) y el plan de escritura humana de un texto. Fija el plazo de 30 días de las ofertas en la memoria semántica. Define las etapas, los siguientes pasos y los recordatorios de las solicitudes, su resumen de los últimos 7 días y las reglas de la hoja de preparación.
+- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria, `mark_offer` marca una oferta como vista, rechazada o solicitada y da de alta la solicitada en el seguimiento, `forget_old_offers` olvida las ofertas antiguas de la memoria semántica, `update_application_stage` actualiza una solicitud a partir de un correo o una nota, `prepare_application_brief` prepara su hoja y `build_application_board` arma el tablero del seguimiento.
 - `infrastructure/browser/`: la sesión de Chrome por CDP, el modo «primer login», el adaptador que espera las pausas, la lectura de las señales de freno en una página, el adaptador que busca en LinkedIn y abre ofertas, el lector de las tarjetas de resultados y el lector del detalle de una oferta.
-- `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, el almacén del estado de las ofertas, el del seguimiento de las solicitudes y los ficheros del bloqueo y de los logs.
-- `infrastructure/ai/`: la memoria semántica, con Mem0, Qdrant embebido y los modelos locales de Ollama, y el clasificador que lee la etapa y el siguiente paso de un mensaje con Ollama.
+- `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, los almacenes del estado de las ofertas, del seguimiento y de las hojas de preparación, y los ficheros del bloqueo y de los logs.
+- `infrastructure/ai/`: la memoria semántica con Mem0, Qdrant embebido y Ollama, el clasificador de etapas y el generador de hojas de preparación con Ollama.
 - `shared/`: el tipo de error, que usan el dominio y el cargador.
 
 Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -17,7 +17,7 @@ Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 - [uv](https://docs.astral.sh/uv/), que gestiona el entorno y las dependencias.
 - Python 3.13, fijado en `.python-version`.
-- [Ollama](https://ollama.com) instalado en el Mac, fuera de Docker, en `http://127.0.0.1:11434` y con los modelos `qwen3:4b-instruct` y `nomic-embed-text`, que usan la memoria semántica y el seguimiento de las solicitudes. job-helper no los descarga: `ollama pull qwen3:4b-instruct` y `ollama pull nomic-embed-text`.
+- Ollama instalado en el Mac, fuera de Docker, en `http://127.0.0.1:11434` y con los modelos `qwen3:4b-instruct` y `nomic-embed-text`. La memoria semántica usa los dos. El seguimiento y la hoja de preparación usan el modelo de chat. Instálalos con `ollama pull qwen3:4b-instruct` y `ollama pull nomic-embed-text`. [Ollama](https://ollama.com)
 - Google Chrome, instalado en `/Applications/Google Chrome.app`. job-helper lo abre con un perfil propio, `.job-helper/chrome-profile`, nunca con tu perfil personal, y Playwright se conecta a él por CDP, así que no hace falta `playwright install`.
 
 ## Instalación
@@ -131,7 +131,7 @@ El total es la suma de cada subpuntuación por su peso, dividida entre 100. Cada
 rm data/offer-state.sqlite
 ```
 
-La siguiente ejecución crea un almacén vacío y puede volver a abrir ofertas que ya viste. Borrar el fichero borra también el seguimiento.
+La siguiente ejecución crea un almacén vacío y puede volver a abrir ofertas que ya viste. Borrar el fichero borra también el seguimiento y las hojas de preparación.
 
 ## Memoria semántica
 
@@ -180,9 +180,26 @@ El texto pegado solo vive en memoria durante la llamada y solo llega al Ollama l
 
 Una solicitud pide seguimiento cuando lleva 7 días completos o más en «Solicitada», o 5 o más en «Entrevista», desde su último cambio. El cálculo no usa IA.
 
-El tablero tiene una columna por etapa, en ese orden. En cada columna, las tarjetas van de la que más días lleva en la etapa a la que menos, y cada una muestra el título, o el ID si no lo hay, la empresa, el enlace, el siguiente paso y esos días. Encima van los seguimientos pendientes, de más a menos días, y el resumen de los últimos 7 días: cuántas solicitudes entraron en «Solicitada», «Respondida», «Entrevista» y «Oferta», y cuántos seguimientos hay pendientes. El HTML escapa todo el texto y no carga scripts ni recursos externos. Solo enlaza URLs `http://` o `https://`; con otra URL, la tarjeta sale sin enlace. Si falla la lectura del almacén, la celda muestra el error.
+El tablero tiene una columna por etapa, en ese orden. En cada columna, las tarjetas van de la que más días lleva en la etapa a la que menos, y cada una muestra el título, o el ID si no lo hay, la empresa, el enlace, el siguiente paso y esos días. Las tarjetas con una hoja de preparación guardada indican «Hoja lista». Encima van los seguimientos pendientes, de más a menos días, y el resumen de los últimos 7 días: cuántas solicitudes entraron en «Solicitada», «Respondida», «Entrevista» y «Oferta», y cuántos seguimientos hay pendientes. El HTML escapa todo el texto y no carga scripts ni recursos externos. Solo enlaza URLs `http://` o `https://`; con otra URL, la tarjeta sale sin enlace. Si falla la lectura del almacén, la celda muestra el error.
 
-El seguimiento vive en `data/offer-state.sqlite`, en su propio espacio de nombres, `("tracked_applications",)`. De cada solicitud guarda solo el ID de LinkedIn, el título, la empresa, la URL y sus cambios: etapa, siguiente paso y fecha. job-helper no borra ni recorta las solicitudes. Para borrarlas, borra el fichero como explica la [lista diaria](#lista-diaria); se va con él el estado de las ofertas.
+El seguimiento vive en `data/offer-state.sqlite`, en su propio espacio de nombres, `("tracked_applications",)`. De cada solicitud guarda solo el ID de LinkedIn, el título, la empresa, la URL y sus cambios: etapa, siguiente paso y fecha. Se conserva hasta que borres el fichero como explica la [lista diaria](#lista-diaria).
+
+## Hoja de preparación
+
+Al marcar una oferta como solicitada en el notebook, job-helper prepara una hoja para la primera llamada. Abre la hoja con `show_application_brief(linkedin_id)`. Si falta, la celda la genera en ese momento. Cada solicitud conserva la primera hoja guardada.
+
+El modelo de chat de Ollama recibe en tu ordenador el título, la empresa y la descripción que guarda la memoria semántica, y el texto de `profile.md`. La descripción y el perfil aportan hasta 8.000 caracteres cada uno. El nombre de contratación queda fuera de la petición. La hoja se organiza en cuatro apartados.
+
+- **El puesto** resume el trabajo y lo que pide la empresa.
+- **Cómo presentarte** señala qué experiencias destacar.
+- **Entrevistas probables** recoge las fases y preguntas que puedes esperar.
+- **Qué preparar** reúne las tareas antes de la llamada.
+
+Cada apartado lleva de uno a cinco puntos de hasta 400 caracteres. Ollama devuelve JSON con un esquema cerrado. La respuesta se rechaza si tiene claves de más o de menos, puntos vacíos, correos o URLs, o incumple el formato o los límites. Las instrucciones piden que la hoja omita nombres de personas y se dirija a ti.
+
+Si la hoja falla al marcar una oferta, quedan guardados el marcado y el alta en el seguimiento. La celda indica `invalid_config` si la configuración del generador no es válida, `ollama_unavailable` si Ollama no responde, `model_not_found` si falta el modelo e `invalid_response` si su respuesta no es válida. También indica si falta la oferta (`application_brief.linkedin_id.offer_not_in_memory`), si falla la memoria (`memory_failed`) o si falta el perfil o no se puede leer (`not_found` o `unreadable`). Los fallos técnicos salen con un mensaje genérico.
+
+La hoja vive en `data/offer-state.sqlite`, en `("application_briefs",)`, con el ID de LinkedIn como clave. El almacén guarda la fecha de generación en UTC y los cuatro apartados. La celda añade el título, la empresa y el enlace del seguimiento. Para borrar las hojas, borra el fichero como explica la [lista diaria](#lista-diaria). Se borran también el estado de las ofertas y el seguimiento.
 
 ## Notebook
 
@@ -198,18 +215,19 @@ Las celdas de código van en este orden:
 2. Comprobación de requisitos: lleva el directorio de trabajo a la raíz del repositorio y dice si falta `profile.md`, `criteria.yaml`, Ollama o alguno de los dos modelos. Lánzala antes que las demás, porque las rutas de datos son relativas a esa raíz.
 3. Lista diaria: abre Chrome con la sesión de LinkedIn, ejecuta la [lista diaria](#lista-diaria) y la muestra. Si una señal de freno para la ejecución, deja Chrome abierto en esa página (ver [Freno de emergencia y log](#freno-de-emergencia-y-log)); con cualquier otro final, lo cierra.
 4. Marcar como rechazada: escribe el ID de LinkedIn de la oferta en `linkedin_id` y lanza la celda.
-5. Marcar como solicitada: igual, con el estado solicitada.
+5. Marcar como solicitada: escribe el ID, lanza la celda y espera la confirmación del marcado y de la hoja.
 6. Olvidar las ofertas antiguas de la [memoria semántica](#memoria-semántica): dice cuántas olvidó.
 7. Actualizar una solicitud con un mensaje: escribe el ID en `linkedin_id`, lanza la celda y pega el correo o la nota cuando lo pida (ver [Seguimiento de las solicitudes](#seguimiento-de-las-solicitudes)).
 8. Tablero del seguimiento, en HTML.
+9. Hoja de preparación, en HTML. Escribe el ID en `linkedin_id` y lanza la celda.
 
-Las celdas de marcar y la de actualizar traen `linkedin_id = ""` y devuelven el error de ID no válido (`invalid_offer_id`) hasta que escribes un ID; la de actualizar no pide el mensaje hasta entonces. Lanza las celdas a mano, una a una: cada lista diaria empieza cuando ejecutas su celda.
+Las celdas de marcado, actualización y hoja traen `linkedin_id = ""` y devuelven `invalid_offer_id` hasta que escribes un ID válido. La de actualizar pide el mensaje después de validar el ID. Lanza las celdas a mano, una a una: cada lista diaria empieza cuando ejecutas su celda.
 
 Cada oferta de la lista muestra su posición, el título, la empresa, la ubicación si la hay, la URL, las seis subpuntuaciones con su nombre, el total y, si las hay, sus señales: `verified_page`, `employee_count` como rango mín-máx, `company_age` con el año de fundación, `staffing_agency_or_consultancy` y `repost`. Sin ofertas por encima del umbral, la celda lo dice.
 
-Cuando algo falla, el error sustituye a la salida de la celda: el estado de los requisitos, la lista, la confirmación del marcado, el número de ofertas olvidadas, la etapa de la solicitud o el tablero. Los errores propios de job-helper salen con su código o su motivo y su mensaje; un error técnico sale con un texto genérico, sin la causa.
+Cuando algo falla, el error sustituye a la salida de la celda: el estado de los requisitos, la lista, la confirmación del marcado, el número de ofertas olvidadas, la etapa de la solicitud, el tablero o la hoja. Si solo falla la preparación de la hoja al marcar, la confirmación del marcado sigue visible. Los errores propios de job-helper salen con su código o su motivo y su mensaje. Un error técnico sale con un texto genérico.
 
-Las salidas de las celdas llevan tus ofertas, tus solicitudes y sus IDs. Límpialas antes de un commit, desde JupyterLab con «Edit > Clear Outputs of All Cells» y guardando, o desde la raíz:
+Las salidas de las celdas llevan tus ofertas, tus solicitudes, sus IDs y los apartados de tus hojas. Límpialas antes de un commit, desde JupyterLab con «Edit > Clear Outputs of All Cells» y guardando, o desde la raíz:
 
 ```sh
 uv run jupyter nbconvert --clear-output --inplace notebooks/daily_shortlist.ipynb

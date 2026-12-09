@@ -2,10 +2,14 @@ import asyncio
 import json
 import logging
 import random
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta, timezone
+from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+from langgraph.store.sqlite import SqliteStore
 
 from job_helper import composition
 from job_helper.application.build_application_board import (
@@ -16,8 +20,13 @@ from job_helper.application.build_application_board import (
     BuildApplicationBoard,
 )
 from job_helper.application.ports import RememberedOffer
+from job_helper.application.prepare_application_brief import (
+    PrepareApplicationBrief,
+    PreparedBrief,
+)
 from job_helper.application.run_log import PageKind
 from job_helper.application.start_run import StartRun
+from job_helper.domain.application_brief import BriefContent
 from job_helper.domain.application_tracking import (
     ApplicationStage,
     NextStep,
@@ -34,6 +43,7 @@ from job_helper.domain.emergency_stop import (
 from job_helper.domain.job_offer import JobOffer, Modality
 from job_helper.domain.offer_scoring import OfferScore
 from job_helper.domain.volume_budget import VolumeBudget
+from job_helper.infrastructure.ai.ollama_brief_generator import BriefGeneratorError
 from job_helper.infrastructure.ai.ollama_stage_classifier import StageClassifierError
 from job_helper.infrastructure.browser import pacing
 from job_helper.infrastructure.browser.emergency_signals import detect_emergency_signal
@@ -925,7 +935,9 @@ class FakeOfferMemory:
         return None
 
 
-def test_mark_offer_rejected_and_applied(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mark_offer_rejected_and_applied(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     state = FakeOfferState()
     applications = FakeApplications()
     monkeypatch.setattr(composition, "SqliteOfferStateStore", lambda *a, **k: state)
@@ -990,7 +1002,54 @@ def test_build_application_board_factory_returns_empty_board(project: Path) -> N
     assert board.follow_ups == ()
 
 
-@pytest.mark.parametrize("bad_id", ["", " ", "12 3", " 123", "123 ", "\t"])
+def test_prepare_application_brief_factory_reads_profile_and_wires_board(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Memory:
+        def find_offer(self, linkedin_id):
+            return RememberedOffer(
+                linkedin_id, "Backend", "Acme", "", "Oferta en memoria"
+            )
+
+    requests = []
+
+    class Generator:
+        def __init__(self, settings):
+            assert settings.ollama_url == composition.OLLAMA_URL
+            assert settings.model == composition.CHAT_MODEL
+
+        def generate(self, request):
+            requests.append(request)
+            return BriefContent(
+                ("Puesto",), ("Experiencia",), ("Pregunta",), ("Tarea",)
+            )
+
+    use_memory(monkeypatch, Memory())
+    monkeypatch.setattr(composition, "OllamaBriefGenerator", Generator)
+    (project / "profile.md").write_text("Perfil de prueba", encoding="utf-8")
+    composition.mark_offer()(
+        composition.MarkOffer("789", composition.OfferStatus.APPLIED)
+    )
+
+    command = PrepareApplicationBrief("789")
+    prepared = composition.prepare_application_brief()(command)
+    existing = composition.prepare_application_brief()(command)
+    board = composition.build_application_board()(BuildApplicationBoard())
+
+    assert prepared.generated and not existing.generated
+    assert existing.generated_at == prepared.generated_at == T0 + timedelta(seconds=2)
+    assert existing.role == prepared.role == ("Puesto",)
+    [request] = requests
+    assert (request.description, request.profile) == (
+        "Oferta en memoria",
+        "Perfil de prueba",
+    )
+    [card] = board.columns[0].cards
+    assert card.linkedin_id == "789"
+    assert card.brief_ready is True
+
+
+@pytest.mark.parametrize("bad_id", ["", " ", "12 3", " 123", "123 ", "\t", "12\t3"])
 def test_mark_offer_rejects_invalid_id(
     project: Path, monkeypatch: pytest.MonkeyPatch, bad_id: str
 ) -> None:
@@ -1401,3 +1460,237 @@ def test_describe_error_knows_stage_classifier_error() -> None:
 
     assert text.startswith("model_not_found:")
     assert text != composition.TECHNICAL_ERROR_TEXT
+
+
+@pytest.fixture
+def brief_generator(project: Path, monkeypatch: pytest.MonkeyPatch) -> Mock:
+    memory = Mock()
+    memory.find_offer.side_effect = lambda linkedin_id: RememberedOffer(
+        linkedin_id,
+        "Backend",
+        "Acme",
+        "https://example.test/123",
+        "Describe el puesto.",
+    )
+    use_memory(monkeypatch, memory)
+    (project / "profile.md").write_text("Experiencia de prueba", encoding="utf-8")
+    generator = Mock()
+    generator.generate.return_value = BriefContent(
+        ("Puesto",), ("Experiencia",), ("Pregunta",), ("Tarea",)
+    )
+    monkeypatch.setattr(composition, "OllamaBriefGenerator", lambda settings: generator)
+    return generator
+
+
+def _assert_offer_is_applied(linkedin_id: str) -> None:
+    path = composition.OFFER_STATE_FILE
+    with SqliteStore.from_conn_string(str(path)) as store:
+        marked = store.get(("offer_state",), linkedin_id)
+    assert marked is not None
+    assert marked.value["status"] == "applied"
+    tracked = composition.SqliteTrackedApplicationStore(path).find(linkedin_id)
+    assert tracked is not None
+    assert tracked.stage is ApplicationStage.APPLIED
+
+
+def test_mark_applied_prepares_brief(brief_generator: Mock) -> None:
+    path = composition.OFFER_STATE_FILE
+    briefs = composition.SqliteApplicationBriefStore(path)
+
+    text = composition.mark_offer_applied("123")
+
+    assert "Hoja lista" in text
+    assert "show_application_brief" in text
+    _assert_offer_is_applied("123")
+    brief = briefs.find("123")
+    assert brief is not None
+    assert brief.content == brief_generator.generate.return_value
+    assert brief.generated_at == T0 + timedelta(seconds=2)
+
+    assert "Hoja lista" in composition.mark_offer_applied("123")
+    assert briefs.find("123") == brief
+    assert brief_generator.generate.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["invalid_config", "ollama_unavailable", "model_not_found", "invalid_response"],
+)
+def test_mark_applied_keeps_marking_when_brief_fails(
+    brief_generator: Mock, reason: str
+) -> None:
+    brief_generator.generate.side_effect = BriefGeneratorError(reason)
+
+    text = composition.mark_offer_applied("123")
+
+    assert "No se pudo generar la hoja" in text
+    assert f"{reason}:" in text
+    assert "Hoja lista" not in text
+    _assert_offer_is_applied("123")
+    assert (
+        composition.SqliteApplicationBriefStore(composition.OFFER_STATE_FILE).find(
+            "123"
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("reason", ["memory_failed", "ollama_unavailable"])
+def test_mark_applied_skips_brief_when_tracking_fails(
+    project: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    memory = Mock()
+    memory.find_offer.side_effect = semantic_error(reason)
+    use_memory(monkeypatch, memory)
+    prepare = Mock()
+    monkeypatch.setattr(composition, "prepare_application_brief", prepare)
+
+    text = composition.mark_offer_applied("123")
+
+    assert text.startswith(f"{reason}:")
+    prepare.assert_not_called()
+    path = composition.OFFER_STATE_FILE
+    assert composition.SqliteTrackedApplicationStore(path).find("123") is None
+    state = composition.SqliteOfferStateStore(path, clock=lambda: T0)
+    assert state.load_known_ids() == frozenset()
+
+
+def test_marking_rejected_or_seen_skips_brief(
+    monkeypatch: pytest.MonkeyPatch, brief_generator: Mock
+) -> None:
+    prepare = Mock()
+    monkeypatch.setattr(composition, "prepare_application_brief", prepare)
+    composition.mark_offer_rejected("123")
+    composition.mark_offer()(composition.MarkOffer("456", composition.OfferStatus.SEEN))
+
+    prepare.assert_not_called()
+    brief_generator.generate.assert_not_called()
+
+
+class BriefMarkup(HTMLParser):
+    def __init__(self, source: str) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict]] = []
+        self.text: list[str] = []
+        self.feed(source)
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+
+def test_brief_html_has_header_and_sections_in_order(brief_generator: Mock) -> None:
+    composition.mark_offer_applied("123")
+
+    parsed = BriefMarkup(composition.show_application_brief("123")._repr_html_())
+
+    assert parsed.text == [
+        "Backend",
+        "Acme ",
+        "enlace",
+        "Generada el ",
+        "2026-12-04",
+        " (UTC)",
+        "El puesto",
+        "Puesto",
+        "Cómo presentarte",
+        "Experiencia",
+        "Entrevistas probables",
+        "Pregunta",
+        "Qué preparar",
+        "Tarea",
+    ]
+    assert ("a", {"href": "https://example.test/123"}) in parsed.tags
+    assert ("time", {"datetime": "2026-12-04"}) in parsed.tags
+    assert [tag for tag, _ in parsed.tags].count("ul") == 4
+    assert [tag for tag, _ in parsed.tags].count("li") == 4
+    assert brief_generator.generate.call_count == 1
+
+
+def test_show_application_brief_generates_missing_brief(brief_generator: Mock) -> None:
+    composition.mark_offer()(
+        composition.MarkOffer("123", composition.OfferStatus.APPLIED)
+    )
+    briefs = composition.SqliteApplicationBriefStore(composition.OFFER_STATE_FILE)
+    assert briefs.find("123") is None
+
+    parsed = BriefMarkup(composition.show_application_brief("123")._repr_html_())
+
+    assert "Qué preparar" in parsed.text
+    brief = briefs.find("123")
+    assert brief is not None
+    assert brief.content == brief_generator.generate.return_value
+    assert brief_generator.generate.call_count == 1
+
+
+@pytest.mark.parametrize("bad_id", ["", "12 3", "12\t3"])
+def test_show_application_brief_rejects_bad_id_before_factory(
+    monkeypatch: pytest.MonkeyPatch, bad_id: str
+) -> None:
+    prepare = Mock()
+    monkeypatch.setattr(composition, "prepare_application_brief", prepare)
+
+    output = composition.show_application_brief(bad_id)._repr_html_()
+
+    assert output.startswith("<p>invalid_offer_id:")
+    prepare.assert_not_called()
+
+
+def test_show_application_brief_reports_untracked_id(brief_generator: Mock) -> None:
+    output = composition.show_application_brief("101")._repr_html_()
+
+    assert output.startswith("<p>application.linkedin_id.not_tracked:")
+    brief_generator.generate.assert_not_called()
+
+
+def test_brief_html_escapes_text_and_blocks_unsafe_links() -> None:
+    quote = '<script src="https://example.test/code">"'
+    prepared = PreparedBrief(
+        linkedin_id="123",
+        title=quote,
+        company="<img src=x>",
+        url='javascript:"not-a-link"',
+        role=(quote,),
+        pitch=("<b>Experiencia</b>",),
+        interviews=("Pregunta",),
+        preparation=("Tarea",),
+        generated_at=datetime(2026, 12, 4, 1, tzinfo=timezone(timedelta(hours=2))),
+        generated=False,
+    )
+
+    output = composition.format_application_brief(prepared)
+    parsed = BriefMarkup(output)
+
+    assert parsed.text.count(quote) == 2
+    assert "<img src=x>" in parsed.text
+    assert "<b>Experiencia</b>" in parsed.text
+    assert ("time", {"datetime": "2026-12-03"}) in parsed.tags
+    assert "&lt;script" in output and "&quot;" in output
+    allowed = {"article", "h3", "p", "br", "time", "h4", "ul", "li"}
+    assert {tag for tag, _ in parsed.tags} <= allowed
+    assert all(not attrs.keys() - {"style", "datetime"} for _, attrs in parsed.tags)
+
+    safe_url = 'http://example.test/123?q="oferta"&lang=es'
+    output = composition.format_application_brief(
+        replace(prepared, title="", url=safe_url)
+    )
+    parsed = BriefMarkup(output)
+    assert parsed.text[0] == "123"
+    assert ("a", {"href": safe_url}) in parsed.tags
+    assert "q=&quot;oferta&quot;&amp;lang=es" in output
+
+
+def test_board_html_shows_brief_ready(brief_generator: Mock) -> None:
+    composition.mark_offer_applied("123")
+    composition.mark_offer()(
+        composition.MarkOffer("456", composition.OfferStatus.APPLIED)
+    )
+
+    parsed = BriefMarkup(composition.show_application_board()._repr_html_())
+
+    assert parsed.text.count("Hoja lista") == 1
+    ready = parsed.text.index("Hoja lista")
+    names = [index for index, value in enumerate(parsed.text) if value == "Backend"]
+    assert names[0] < ready < names[1]

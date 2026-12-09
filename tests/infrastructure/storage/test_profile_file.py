@@ -45,6 +45,7 @@ def test_undecodable_profile_is_unreadable_without_its_text(tmp_path):
         ProfileFile(path).read_profile()
 
     assert raised.value.reason == "unreadable"
-    assert isinstance(raised.value.__cause__, UnicodeDecodeError)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None
     assert MARKER not in str(raised.value)
     assert str(path) in str(raised.value)

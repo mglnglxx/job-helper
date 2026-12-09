@@ -17,5 +17,9 @@ class ProfileFile:
             return self._path.read_text(encoding="utf-8")
         except FileNotFoundError as error:
             raise ProfileFileError(self._path, "not_found") from error
-        except (OSError, UnicodeDecodeError) as error:
+        except OSError as error:
             raise ProfileFileError(self._path, "unreadable") from error
+        except UnicodeDecodeError:
+            # A decoding error keeps the original bytes of the profile.
+            invalid_profile = ProfileFileError(self._path, "unreadable")
+        raise invalid_profile from None

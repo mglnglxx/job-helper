@@ -750,7 +750,7 @@ def nested_memory(tmp_path):
     return build_memory(tmp_path / "data", fake, []), fake
 
 
-def test_find_offer_returns_title_company_and_url(tmp_path):
+def test_find_offer_returns_description(tmp_path):
     memory, fake = nested_memory(tmp_path)
     memory.save_offer(offer("77"))
     memory.save_offer(offer("78", title="Otro", company="Beta"))
@@ -758,8 +758,14 @@ def test_find_offer_returns_title_company_and_url(tmp_path):
     found = memory.find_offer("77")
 
     assert found == RememberedOffer(
-        "77", "Backend Dev", "Acme", "https://linkedin.com/jobs/view/77"
+        "77",
+        "Backend Dev",
+        "Acme",
+        "https://linkedin.com/jobs/view/77",
+        SECRET_DESCRIPTION,
     )
+    assert not found.description.startswith("Backend Dev")
+    assert SECRET_DESCRIPTION not in repr(found)
     assert fake.get_all_calls[-1] == (
         {"user_id": "job-helper", "kind": "offer", "linkedin_id": "77"},
         1,
@@ -779,7 +785,24 @@ def test_find_offer_without_metadata_returns_empty_fields(tmp_path):
 
     memory = build_memory(tmp_path / "data", NoMetadata(tmp_path / "h.db"), [])
 
-    assert memory.find_offer("5") == RememberedOffer("5", "", "", "")
+    assert memory.find_offer("5") == RememberedOffer("5", "", "", "", "x")
+
+
+def test_find_offer_without_text_has_empty_description(tmp_path):
+    class NoText(FakeMem0):
+        def get_all(self, *, filters, top_k):
+            return {"results": [{"id": "m1", "metadata": {"title": "T"}}]}
+
+    memory = build_memory(tmp_path / "data", NoText(tmp_path / "h.db"), [])
+
+    assert memory.find_offer("5").description == ""
+
+
+def test_find_offer_with_empty_description_returns_empty_string(tmp_path):
+    memory, _ = nested_memory(tmp_path)
+    memory.save_offer(offer("9", description=""))
+
+    assert memory.find_offer("9").description == ""
 
 
 def test_find_offer_failure_is_memory_failed_without_leaking(tmp_path):
