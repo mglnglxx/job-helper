@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from job_helper.application.ports import OfferNotOpenedError
+from job_helper.application.ports import OfferNotOpenedError, SearchFailedError
 from job_helper.domain.human_typing import BACKSPACE, Keystroke
 from job_helper.domain.job_offer import Modality
 from job_helper.infrastructure.browser import linkedin_search
@@ -19,6 +19,7 @@ from job_helper.infrastructure.browser.linkedin_search import (
 )
 
 RESULTS_URL = "https://www.linkedin.com/jobs/search-results/"
+SPAIN_GEO_ID = "105646813"
 SECRET_TEXT = "texto-buscado-secreto"
 NOTICE = "notice"
 
@@ -83,6 +84,8 @@ class FakeLocator:
             raise PlaywrightTimeoutError(self._name)
         self._page.events.append(("click", self._name, self._index))
         self._page.click_timeout_ms[self._name] = timeout
+        if self._name == "options" and self._page.confirm_geo_id:
+            self._page.url = f"{RESULTS_URL}?geoId={self._page.confirm_geo_id}"
 
     async def is_visible(self):
         if self._name == RADIO:
@@ -112,6 +115,8 @@ class FakeLocator:
             return self._page.card_role
         if self._name == RADIO:
             return self._page.radio_id
+        if self._name == LOCATION_TRIGGER and attribute == "aria-label":
+            return self._page.read_trigger_label()
         raise AssertionError(attribute)
 
     async def inner_text(self):
@@ -161,6 +166,8 @@ class FakePage:
         states=("10 resultados",),
         results_load=True,
         url_matches=True,
+        confirm_geo_id=SPAIN_GEO_ID,
+        trigger_labels=(None,),
         radio_visible=True,
         radio_id=None,
         checked_after=0,
@@ -176,7 +183,6 @@ class FakePage:
         self.inner_buttons = inner_buttons
         self._states = list(states)
         self.results_load = results_load
-        self.url_matches = url_matches
         self.radio_visible = radio_visible
         self.radio_id = radio_id
         self.checked_after = checked_after
@@ -189,13 +195,21 @@ class FakePage:
         self.events = []
         self.selectors = []
         self.show_results_pattern = None
+        self.url_matches = url_matches
         self.predicate = None
+        self.url = RESULTS_URL
+        self.confirm_geo_id = confirm_geo_id
+        self._trigger_labels = list(trigger_labels)
         self.keyboard = FakeKeyboard(self)
         self.mouse = FakeMouse(self)
 
     def read_state(self):
         self.state = self._states.pop(0) if len(self._states) > 1 else self._states[0]
         return self.state
+
+    def read_trigger_label(self):
+        labels = self._trigger_labels
+        return labels.pop(0) if len(labels) > 1 else labels[0]
 
     async def goto(self, url, **kwargs):
         self.events.append(("goto", url))
@@ -476,6 +490,7 @@ def test_location_option_is_the_first_whose_name_or_geo_id_matches():
     page = FakePage(
         option_hrefs=[geo_href("1"), geo_href("90009790"), geo_href("90009790")],
         option_texts=["x", "y", "Greater Madrid Metropolitan Area"],
+        confirm_geo_id="90009790",
     )
     search, _ = build(page)
 
@@ -485,36 +500,123 @@ def test_location_option_is_the_first_whose_name_or_geo_id_matches():
     assert ("click", "options", 2) not in page.events
 
 
-def test_location_waits_for_the_url_to_carry_the_map_geo_id_after_the_click():
-    page = FakePage(option_hrefs=["/a"], option_texts=["Spain"])
+def test_location_already_applied_is_not_picked_again():
+    page = FakePage(trigger_labels=["Location Spain"])
+    search, waits = build(page)
+
+    run(search.pick_location("España", plan("e")))
+
+    assert clicks(page) == []
+    assert not [e for e in page.events if e[0] in {"type", "press", "goto"}]
+    assert waits == []
+
+
+def test_location_already_applied_in_spanish_with_extra_whitespace():
+    page = FakePage(trigger_labels=["Ubicación   Madrid  y alrededores "])
+    search, _ = build(page)
+
+    run(search.pick_location("Madrid y alrededores", plan("m")))
+
+    assert clicks(page) == []
+
+
+def test_location_with_a_similar_name_is_picked():
+    page = FakePage(
+        option_hrefs=["/a", "/b"],
+        option_texts=["Port of Spain, Trinidad and Tobago", "Spain"],
+        trigger_labels=["Location Port of Spain, Trinidad and Tobago"],
+    )
     search, _ = build(page)
 
     run(search.pick_location("España", plan("e")))
 
-    names = [e[0] for e in page.events]
-    assert names.index("click") < names.index("wait_for_url")
-    assert [e for e in page.events if e[0] == "wait_for_url"] == [("wait_for_url",)]
-    assert page.predicate(
-        "https://www.linkedin.com/jobs/search-results/?geoId=105646813"
+    assert clicks(page) == [LOCATION_TRIGGER, LOCATION_BOX, "options"]
+    assert ("click", "options", 1) in page.events
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        None,
+        "",
+        "Spain",
+        "Location ",
+        "Location Spain, Europe",
+        "Location Port of Spain",
+        "Spain Location",
+    ],
+)
+def test_trigger_label_without_exact_name_is_not_applied(label):
+    page = FakePage(option_hrefs=["/a"], option_texts=["Spain"], trigger_labels=[label])
+    search, _ = build(page)
+
+    run(search.pick_location("España", plan("e")))
+
+    assert clicks(page) == [LOCATION_TRIGGER, LOCATION_BOX, "options"]
+
+
+def test_location_is_confirmed_by_the_url_geo_id():
+    page = FakePage(
+        option_hrefs=["/a"],
+        option_texts=["Spain"],
+        trigger_labels=["Location Anywhere"],
     )
-    assert page.predicate(RESULTS_URL + "?keywords=x&geoId=105646813&f=1")
-    assert not page.predicate(RESULTS_URL + "?geoId=90009790")
-    assert not page.predicate(RESULTS_URL + "?keywords=x")
-    assert not page.predicate(JOBS_URL)
+    search, _ = build(page)
+
+    run(search.pick_location("España", plan("e")))
+
+    assert page.url == f"{RESULTS_URL}?geoId={SPAIN_GEO_ID}"
     assert [e for e in page.events if e[0] == "goto"] == []
 
 
-def test_location_url_without_geo_id_fails_with_location_mismatch():
-    page = FakePage(option_hrefs=["/a"], option_texts=["Spain"], url_matches=False)
+def test_location_is_confirmed_by_the_trigger_label():
+    page = FakePage(
+        option_hrefs=["/a"],
+        option_texts=["Spain"],
+        confirm_geo_id=None,
+        trigger_labels=["Location Anywhere", "Location Anywhere", "Location Spain"],
+    )
+    search, waits = build(page)
+
+    run(search.pick_location("España", plan("e")))
+
+    assert page.url == RESULTS_URL
+    assert waits.count(linkedin_search.STABLE_PAUSE_SECONDS) >= 1
+    assert [e for e in page.events if e[0] == "goto"] == []
+
+
+def test_location_without_confirmation_fails_with_location_mismatch():
+    page = FakePage(
+        option_hrefs=["/a"],
+        option_texts=["Spain"],
+        confirm_geo_id=None,
+        trigger_labels=["Location Anywhere"],
+    )
+    search, waits = build(page)
+
+    with pytest.raises(LinkedInSearchError) as info:
+        run(search.pick_location("España", plan("e")))
+
+    assert info.value.reason == "location_mismatch"
+    assert "Spain" not in str(info.value)
+    assert waits.count(linkedin_search.STABLE_PAUSE_SECONDS) == (
+        linkedin_search.LOCATION_CONFIRM_ATTEMPTS - 1
+    )
+    assert [e for e in page.events if e[0] == "goto"] == []
+
+
+def test_location_url_with_another_geo_id_is_not_a_confirmation():
+    page = FakePage(
+        option_hrefs=["/a"],
+        option_texts=["Spain"],
+        confirm_geo_id="90009790",
+    )
     search, _ = build(page)
 
     with pytest.raises(LinkedInSearchError) as info:
         run(search.pick_location("España", plan("e")))
 
     assert info.value.reason == "location_mismatch"
-    assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
-    assert "Spain" not in str(info.value)
-    assert [e for e in page.events if e[0] == "goto"] == []
 
 
 def test_location_without_matching_geo_id_fails_without_clicking():
@@ -530,7 +632,6 @@ def test_location_without_matching_geo_id_fails_without_clicking():
     assert info.value.reason == "location_mismatch"
     assert ("click", "options", 0) not in page.events
     assert clicks(page) == [LOCATION_TRIGGER, LOCATION_BOX]
-    assert ("wait_for_url",) not in page.events
 
 
 def test_location_option_with_another_geo_id_is_not_chosen():
@@ -976,6 +1077,14 @@ def test_detail_not_visible_fails_with_offer_not_loaded(failure):
     assert info.value.reason == "offer_not_loaded"
     assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
     assert "goto" not in [e[0] for e in page.events]
+
+
+def test_linkedin_search_error_is_a_search_failed_error():
+    error = LinkedInSearchError(reason="location_mismatch")
+
+    assert isinstance(error, SearchFailedError)
+    assert not isinstance(error, OfferNotOpenedError)
+    assert error.reason == "location_mismatch"
 
 
 @pytest.mark.parametrize("reason", ["offer_card_not_found", "offer_not_loaded"])

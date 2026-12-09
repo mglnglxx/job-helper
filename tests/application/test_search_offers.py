@@ -7,7 +7,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from job_helper.application import search_offers as search_offers_module
-from job_helper.application.ports import OfferDetail, OfferNotOpenedError
+from job_helper.application.ports import (
+    OfferDetail,
+    OfferNotOpenedError,
+    SearchFailedError,
+)
 from job_helper.application.run_log import PageKind, RunNotice, RunResult
 from job_helper.application.search_offers import (
     RESULTS_SCROLL_STEPS,
@@ -1077,3 +1081,212 @@ def test_signal_read_error_after_failed_opening_fails_the_run():
     assert log.result is RunResult.FAILED
     assert log.error == "signal_read_failed"
     assert log.notices == ()
+
+
+class StepError(SearchFailedError):
+    def __init__(self, reason):
+        super().__init__("fijo")
+        self.reason = reason
+
+
+class SecondSearchFailsPage(FakeSearchPage):
+    """Falla en `pick_location` de la segunda búsqueda; `signal_after` da una señal tras el fallo."""
+
+    def __init__(self, error, signal_after=None, signal_error=None, **kwargs):
+        super().__init__(**kwargs)
+        self.error = error
+        self.signal_after = signal_after
+        self.signal_error = signal_error
+        self.failed = False
+
+    async def pick_location(self, location, plan):
+        await super().pick_location(location, plan)
+        if self.calls.count("open_jobs_page") == 2:
+            self.failed = True
+            raise self.error
+
+    async def read_signal(self):
+        result = await super().read_signal()
+        if self.failed:
+            if self.signal_error is not None:
+                raise self.signal_error
+            return self.signal_after
+        return result
+
+
+TWO_SEARCHES = Searches((TITLE_A, TITLE_B), (CITY_X,), ())
+
+
+def test_failed_search_after_offers_keeps_them_with_notice():
+    page = SecondSearchFailsPage(
+        StepError("location_mismatch"), cards=[(offer(1), offer(2))]
+    )
+    search, command, run, store, writer = build(page, searches=TWO_SEARCHES)
+
+    found = execute(search, command, run)
+
+    assert [o.linkedin_id for o in found.offers] == ["1", "2"]
+    assert page.calls.count("open_jobs_page") == 2
+    assert store.locks == []
+    (log,) = writer.logs
+    assert log.result is RunResult.COMPLETED
+    assert log.notices == (RunNotice.LOCATION_MISMATCH,)
+
+
+def test_failed_search_stops_further_searches():
+    searches = Searches((TITLE_A, TITLE_B, "tercer titulo"), (CITY_X,), ())
+    page = SecondSearchFailsPage(StepError("location_mismatch"), cards=[(offer(1),)])
+    search, command, run, _, _ = build(page, limits=(3, 30, 3), searches=searches)
+
+    execute(search, command, run)
+
+    assert page.calls.count("open_jobs_page") == 2
+
+
+@pytest.mark.parametrize(
+    ("reason", "notice"),
+    [
+        ("search_box_not_found", RunNotice.SEARCH_BOX_NOT_FOUND),
+        ("results_not_loaded", RunNotice.RESULTS_NOT_LOADED),
+        ("location_filter_not_found", RunNotice.LOCATION_FILTER_NOT_FOUND),
+        ("location_mismatch", RunNotice.LOCATION_MISMATCH),
+        ("date_filter_not_found", RunNotice.DATE_FILTER_NOT_FOUND),
+    ],
+)
+def test_failed_search_notice_value_is_the_reason(reason, notice):
+    page = SecondSearchFailsPage(StepError(reason), cards=[(offer(1),)])
+    search, command, run, _, writer = build(page, searches=TWO_SEARCHES)
+
+    execute(search, command, run)
+
+    assert notice.value == reason
+    assert writer.logs[0].notices == (notice,)
+
+
+def test_failed_search_without_offers_fails_the_run():
+    class FirstSearchFailsPage(FakeSearchPage):
+        async def pick_location(self, location, plan):
+            await super().pick_location(location, plan)
+            raise StepError("location_mismatch")
+
+    page = FirstSearchFailsPage()
+    search, command, run, store, writer = build(page, searches=TWO_SEARCHES)
+
+    with pytest.raises(StepError):
+        execute(search, command, run)
+
+    assert page.calls.count("open_jobs_page") == 1
+    assert store.locks == []
+    (log,) = writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.error == "location_mismatch"
+    assert log.notices == ()
+
+
+def test_failed_search_after_only_excluded_offers_fails_the_run():
+    page = SecondSearchFailsPage(
+        StepError("location_mismatch"),
+        cards=[(offer(1, company=EXCLUDED_COMPANY),)],
+    )
+    search, command, run, _, writer = build(page, searches=TWO_SEARCHES)
+
+    with pytest.raises(StepError):
+        execute(search, command, run)
+
+    assert writer.logs[0].result is RunResult.FAILED
+    assert writer.logs[0].notices == ()
+
+
+def test_signal_after_failed_step_stops_without_notice():
+    page = SecondSearchFailsPage(
+        StepError("location_mismatch"),
+        signal_after=detected(),
+        cards=[(offer(1),)],
+    )
+    search, command, run, store, writer = build(page, searches=TWO_SEARCHES)
+
+    with pytest.raises(DomainError) as raised:
+        execute(search, command, run)
+
+    assert raised.value.code == "run.emergency_stop.captcha"
+    (lock,) = store.locks
+    assert lock.signal is EmergencySignal.CAPTCHA
+    (log,) = writer.logs
+    assert log.result is RunResult.STOPPED
+    assert log.notices == ()
+
+
+def test_technical_error_after_offers_fails_the_run():
+    class TechnicalError(Exception):
+        reason = "location_mismatch"
+
+    page = SecondSearchFailsPage(TechnicalError("x"), cards=[(offer(1),)])
+    search, command, run, _, writer = build(page, searches=TWO_SEARCHES)
+
+    with pytest.raises(TechnicalError):
+        execute(search, command, run)
+
+    (log,) = writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.notices == ()
+
+
+def test_unmapped_search_reason_after_offers_fails_the_run():
+    page = SecondSearchFailsPage(StepError("other_reason"), cards=[(offer(1),)])
+    search, command, run, _, writer = build(page, searches=TWO_SEARCHES)
+
+    with pytest.raises(StepError):
+        execute(search, command, run)
+
+    assert writer.logs[0].result is RunResult.FAILED
+    assert writer.logs[0].notices == ()
+
+
+def test_signal_read_error_after_failed_step_fails_the_run():
+    class SignalReadError(Exception):
+        reason = "signal_read_failed"
+
+    page = SecondSearchFailsPage(
+        StepError("location_mismatch"),
+        signal_error=SignalReadError("fijo"),
+        cards=[(offer(1),)],
+    )
+    search, command, run, store, writer = build(page, searches=TWO_SEARCHES)
+
+    with pytest.raises(SignalReadError):
+        execute(search, command, run)
+
+    assert store.locks == []
+    (log,) = writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.error == "signal_read_failed"
+    assert log.notices == ()
+
+
+def test_failed_search_counts_in_the_returned_budget():
+    page = SecondSearchFailsPage(
+        StepError("location_mismatch"), cards=[(offer(1), offer(2))]
+    )
+    search, command, run, _, _ = build(page, searches=TWO_SEARCHES)
+
+    found = execute(search, command, run)
+
+    assert found.budget.searches == 2
+    assert found.budget.offers_opened == 2
+
+
+def test_failed_search_notice_has_only_the_reason(tmp_path):
+    first = offer(4242)
+    page = SecondSearchFailsPage(StepError("location_mismatch"), cards=[(first,)])
+    search, command, run, _, writer = build(page, searches=TWO_SEARCHES)
+
+    execute(search, command, run)
+
+    (log,) = writer.logs
+    RunLogFile(tmp_path).write(log)
+    (written,) = tmp_path.glob("*.json")
+    text = written.read_text(encoding="utf-8")
+    assert json.loads(text)["notices"] == ["location_mismatch"]
+    assert [p["kind"] for p in json.loads(text)["pages"]].count("offer") == 1
+    for needle in (CITY_X, TITLE_A, TITLE_B, first.url, first.title):
+        assert needle not in text

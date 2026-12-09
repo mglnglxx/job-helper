@@ -96,6 +96,10 @@ class OfferNotOpenedError(Exception):
     reason: OfferNotOpenedReason
 
 
+class SearchFailedError(Exception):
+    reason: str
+
+
 class JobSearchPage(Protocol):
     async def open_jobs_page(self) -> None: ...
 

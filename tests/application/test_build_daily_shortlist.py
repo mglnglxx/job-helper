@@ -13,8 +13,12 @@ from job_helper.application.build_daily_shortlist import (
     DailyShortlist,
     make_build_daily_shortlist,
 )
-from job_helper.application.ports import OfferDetail, OfferMemoryRecord
-from job_helper.application.run_log import RunResult
+from job_helper.application.ports import (
+    OfferDetail,
+    OfferMemoryRecord,
+    SearchFailedError,
+)
+from job_helper.application.run_log import RunNotice, RunResult
 from job_helper.application.search_offers import (
     FoundOffers,
     SearchOffers,
@@ -452,6 +456,112 @@ def with_real_search(page, state, lock_store=None, writer=None, start_run=None):
         clock=SequenceClock(),
         wait=lambda seconds: None,
     )
+
+
+class StepError(SearchFailedError):
+    reason = "location_mismatch"
+
+
+class FailingLocationPage(FakeSearchPage):
+    """Falla en `pick_location` de la búsqueda número `fails_on`; `signal_after` da señal tras el fallo."""
+
+    def __init__(self, cards, fails_on, details=None, signal_after=None):
+        super().__init__(cards, details)
+        self.fails_on = fails_on
+        self.signal_after = signal_after
+        self.jobs_pages = 0
+        self.failed = False
+
+    async def open_jobs_page(self):
+        self.jobs_pages += 1
+
+    async def pick_location(self, location, plan):
+        if self.jobs_pages == self.fails_on:
+            self.failed = True
+            raise StepError("fijo")
+
+    async def read_signal(self):
+        result = await super().read_signal()
+        if self.failed and self.signal_after is not None:
+            return self.signal_after
+        return result
+
+
+TWO_SEARCHES = Searches(("ingeniero python", "analista datos"), ("zaragoza",), ())
+GOOD_DETAIL = OfferDetail(" ".join(TERMS[:6]))
+
+
+def test_failed_second_search_builds_the_list_from_the_first():
+    page = FailingLocationPage(
+        [offer(1), offer(2)], fails_on=2, details={"1": GOOD_DETAIL, "2": GOOD_DETAIL}
+    )
+    state = FakeState([])
+    writer = FakeLogWriter()
+    memory = FakeMemory([])
+    use_case = make_build_daily_shortlist(
+        start_run=make_start_run(
+            lock_store=FakeLockStore(), log_writer=writer, clock=SequenceClock()
+        ),
+        search_offers=real_search(page),
+        profile_source=FakeProfile([]),
+        offer_state=state,
+        memory=memory,
+        clock=SequenceClock(),
+        wait=lambda seconds: None,
+    )
+
+    result = asyncio.run(
+        use_case(BuildDailyShortlist(make_criteria(searches=TWO_SEARCHES)))
+    )
+
+    assert [item.offer.linkedin_id for item in result.offers] == ["1", "2"]
+    assert state.seen == ["1", "2"]
+    assert [r.linkedin_id for r in memory.records] == ["1", "2"]
+    assert page.jobs_pages == 2
+    (log,) = writer.logs
+    assert log.result is RunResult.COMPLETED
+    assert log.notices == (RunNotice.LOCATION_MISMATCH,)
+
+
+def test_failed_first_search_has_no_list_and_no_marks():
+    page = FailingLocationPage([offer(1)], fails_on=1)
+    state = FakeState([])
+    writer = FakeLogWriter()
+    use_case = with_real_search(page, state, writer=writer)
+
+    with pytest.raises(StepError):
+        asyncio.run(use_case(BuildDailyShortlist(make_criteria(searches=TWO_SEARCHES))))
+
+    assert state.seen == []
+    (log,) = writer.logs
+    assert log.result is RunResult.FAILED
+    assert log.error == "location_mismatch"
+
+
+def test_signal_in_second_search_stops_without_list():
+    captcha = EmergencyDetection(
+        EmergencySignal.CAPTCHA, "captcha", SignalOrigin.IFRAME
+    )
+    page = FailingLocationPage(
+        [offer(1)],
+        fails_on=2,
+        details={"1": GOOD_DETAIL},
+        signal_after=captcha,
+    )
+    state = FakeState([])
+    lock_store = FakeLockStore()
+    writer = FakeLogWriter()
+    use_case = with_real_search(page, state, lock_store, writer)
+
+    with pytest.raises(DomainError) as info:
+        asyncio.run(use_case(BuildDailyShortlist(make_criteria(searches=TWO_SEARCHES))))
+
+    assert info.value.code == "run.emergency_stop.captcha"
+    assert state.seen == []
+    assert len(lock_store.locks) == 1
+    (log,) = writer.logs
+    assert log.result is RunResult.STOPPED
+    assert log.notices == ()
 
 
 def test_known_ids_are_not_opened_by_the_search():
