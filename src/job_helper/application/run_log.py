@@ -14,6 +14,8 @@ class PageKind(StrEnum):
 
 class RunNotice(StrEnum):
     ZERO_CARDS = "zero_cards"
+    OFFER_CARD_NOT_FOUND = "offer_card_not_found"
+    OFFER_NOT_LOADED = "offer_not_loaded"
 
 
 class RunResult(StrEnum):
