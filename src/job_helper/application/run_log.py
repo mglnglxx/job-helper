@@ -16,6 +16,11 @@ class RunNotice(StrEnum):
     ZERO_CARDS = "zero_cards"
     OFFER_CARD_NOT_FOUND = "offer_card_not_found"
     OFFER_NOT_LOADED = "offer_not_loaded"
+    SEARCH_BOX_NOT_FOUND = "search_box_not_found"
+    RESULTS_NOT_LOADED = "results_not_loaded"
+    LOCATION_FILTER_NOT_FOUND = "location_filter_not_found"
+    LOCATION_MISMATCH = "location_mismatch"
+    DATE_FILTER_NOT_FOUND = "date_filter_not_found"
 
 
 class RunResult(StrEnum):

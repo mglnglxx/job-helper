@@ -226,10 +226,21 @@ def geo_links(geo_id):
     )
 
 
-def run_location(monkeypatch, location, options, outside="", with_list=True):
+def run_location(
+    monkeypatch,
+    location,
+    options,
+    outside="",
+    with_list=True,
+    trigger="Location Anywhere",
+):
     monkeypatch.setattr(linkedin_search, "BOX_TIMEOUT_MS", 300)
     monkeypatch.setattr(linkedin_search, "RESULTS_TIMEOUT_MS", 300)
-    html = LOCATION_PAGE.replace("{OUTSIDE}", outside).replace("{OPTIONS}", options)
+    html = (
+        LOCATION_PAGE.replace("{OUTSIDE}", outside)
+        .replace("{OPTIONS}", options)
+        .replace("Location Anywhere", trigger)
+    )
     if not with_list:
         html = html.replace("semanticSearchBoxLocationList", "otherList")
 
@@ -268,6 +279,32 @@ def test_location_picks_spain_from_the_list_not_geo_links_outside(monkeypatch):
 
     error, clicks, url = run_location(
         monkeypatch, "España", options, outside=geo_links(SPAIN_ID)
+    )
+
+    assert error is None
+    assert clicks == ["Spain"]
+    assert f"geoId={SPAIN_ID}" in url
+
+
+def test_location_trigger_with_spain_skips_the_filter(monkeypatch):
+    error, clicks, url = run_location(
+        monkeypatch,
+        "España",
+        option("Spain", push=SPAIN_ID),
+        trigger="Location Spain",
+    )
+
+    assert error is None
+    assert clicks == []
+    assert "geoId" not in url
+
+
+def test_location_trigger_with_a_similar_name_still_opens_the_filter(monkeypatch):
+    error, clicks, url = run_location(
+        monkeypatch,
+        "España",
+        option("Spain", push=SPAIN_ID),
+        trigger="Location Port of Spain, Trinidad and Tobago",
     )
 
     assert error is None

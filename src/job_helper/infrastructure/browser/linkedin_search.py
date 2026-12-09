@@ -7,7 +7,11 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.async_api import Locator, Page
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from job_helper.application.ports import OfferDetail, OfferNotOpenedError
+from job_helper.application.ports import (
+    OfferDetail,
+    OfferNotOpenedError,
+    SearchFailedError,
+)
 from job_helper.domain.emergency_stop import EmergencyDetection
 from job_helper.domain.human_typing import BACKSPACE, Keystroke
 from job_helper.domain.job_offer import JobOffer
@@ -77,6 +81,8 @@ SCROLL_STEP_PIXELS = 600
 STABLE_ATTEMPTS = 30
 STABLE_PAUSE_SECONDS = 1.0
 CHECKED_ATTEMPTS = 5
+LOCATION_CONFIRM_ATTEMPTS = int(RESULTS_TIMEOUT_MS / 1000 / STABLE_PAUSE_SECONDS)
+LOCATION_LABEL_PREFIXES = ("Ubicación ", "Location ")
 
 LinkedInSearchReason = Literal[
     "search_box_not_found",
@@ -113,7 +119,7 @@ _MESSAGES: dict[LinkedInSearchReason, str] = {
 }
 
 
-class LinkedInSearchError(Exception):
+class LinkedInSearchError(SearchFailedError):
     # El mensaje es fijo por motivo: nunca lleva el texto buscado ni URL.
     def __init__(self, *, reason: LinkedInSearchReason) -> None:
         message = _MESSAGES[reason]
@@ -162,6 +168,8 @@ class LinkedInJobSearch:
         geo_id = verified.geo_id
         trigger = self._page.locator(LOCATION_TRIGGER).first
         await self._wait_visible(trigger, "location_filter_not_found", BOX_TIMEOUT_MS)
+        if await self._applied_location_name(trigger) in verified.names:
+            return
         await trigger.click()
         box = self._page.locator(LOCATION_BOX).first
         await self._wait_visible(box, "location_filter_not_found", BOX_TIMEOUT_MS)
@@ -177,16 +185,32 @@ class LinkedInJobSearch:
             href = await option.get_attribute("href")
             if text in verified.names or _geo_id(href) == geo_id:
                 await option.click()
-                try:
-                    await self._page.wait_for_url(
-                        lambda url: _geo_id(url) == geo_id,
-                        timeout=RESULTS_TIMEOUT_MS,
-                    )
-                except PlaywrightTimeoutError as error:
-                    raise LinkedInSearchError(reason="location_mismatch") from error
+                await self._wait_location_confirmed(trigger, verified)
                 await self._wait_until_stable()
                 return
         raise LinkedInSearchError(reason="location_mismatch")
+
+    async def _wait_location_confirmed(
+        self, trigger: Locator, verified: VerifiedLocation
+    ) -> None:
+        for attempt in range(LOCATION_CONFIRM_ATTEMPTS):
+            if (
+                _geo_id(self._page.url) == verified.geo_id
+                or await self._applied_location_name(trigger) in verified.names
+            ):
+                return
+            if attempt < LOCATION_CONFIRM_ATTEMPTS - 1:
+                self._wait(STABLE_PAUSE_SECONDS)
+        raise LinkedInSearchError(reason="location_mismatch")
+
+    async def _applied_location_name(self, trigger: Locator) -> str | None:
+        if not await trigger.count():
+            return None
+        label = await trigger.get_attribute("aria-label")
+        for prefix in LOCATION_LABEL_PREFIXES:
+            if label and label.startswith(prefix):
+                return " ".join(label[len(prefix) :].split())
+        return None
 
     async def filter_last_24_hours(self) -> None:
         all_filters = self._page.locator(ALL_FILTERS_BUTTON).filter(visible=True).first
