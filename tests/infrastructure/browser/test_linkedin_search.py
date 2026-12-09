@@ -53,7 +53,10 @@ class FakeLocator:
     def nth(self, index):
         return FakeLocator(self._page, self._name, index)
 
-    def filter(self, *, has):
+    def filter(self, *, has=None, visible=None):
+        if visible is not None:
+            self._page.events.append(("filter_visible", self._name, visible))
+            return self
         return FakeLocator(self._page, RADIO_LABEL)
 
     def get_by_role(self, role, *, name):
@@ -73,6 +76,11 @@ class FakeLocator:
         if self._name == RADIO:
             return self._page.radio_visible
         return self._page.read_state() == NOTICE
+
+    async def is_checked(self):
+        assert self._name == RADIO
+        self._page.checks += 1
+        return self._page.checks > self._page.checked_after
 
     async def count(self):
         if self._name == "options":
@@ -143,6 +151,7 @@ class FakePage:
         url_matches=True,
         radio_visible=True,
         radio_id=None,
+        checked_after=0,
         scroll_cards=True,
         no_box=False,
         html="",
@@ -155,6 +164,8 @@ class FakePage:
         self.url_matches = url_matches
         self.radio_visible = radio_visible
         self.radio_id = radio_id
+        self.checked_after = checked_after
+        self.checks = 0
         self.scroll_cards = scroll_cards
         self.no_box = no_box
         self.html = html
@@ -494,6 +505,41 @@ def test_missing_hidden_radio_label_fails_with_date_filter_not_found():
         run(search.filter_last_24_hours())
 
     assert info.value.reason == "date_filter_not_found"
+
+
+def test_all_filters_button_is_taken_among_the_visible_ones():
+    page = FakePage()
+    search, _ = build(page)
+
+    run(search.filter_last_24_hours())
+
+    assert ("filter_visible", ALL_FILTERS, True) in page.events
+
+
+def test_option_checked_late_is_waited_for_with_pauses():
+    page = FakePage(checked_after=2)
+    search, waits = build(page)
+
+    run(search.filter_last_24_hours())
+
+    assert waits[:2] == [linkedin_search.STABLE_PAUSE_SECONDS] * 2
+    assert page.checks == 3
+    assert clicks(page) == [ALL_FILTERS, RADIO, SHOW_RESULTS]
+
+
+def test_unchecked_option_fails_after_bounded_waits():
+    page = FakePage(checked_after=10**6)
+    search, waits = build(page)
+
+    with pytest.raises(LinkedInSearchError) as info:
+        run(search.filter_last_24_hours())
+
+    assert info.value.reason == "date_filter_not_found"
+    assert page.checks == linkedin_search.CHECKED_ATTEMPTS
+    assert waits == [linkedin_search.STABLE_PAUSE_SECONDS] * (
+        linkedin_search.CHECKED_ATTEMPTS - 1
+    )
+    assert SHOW_RESULTS not in clicks(page)
 
 
 def test_filter_texts_in_spanish_and_english_are_matched():

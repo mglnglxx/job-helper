@@ -46,8 +46,10 @@ LOCATION_BOX = '[componentkey="LocationTypeahead_TextEditor"][role="textbox"]'
 LOCATION_OPTION = 'a[href*="geoId="]'
 ALL_FILTERS_BUTTON = 'button[componentkey="SearchResults_AllFiltersButton"]'
 LAST_24_HOURS_RADIO = (
-    'input[type="radio"][aria-label="Últimas 24 horas"], '
-    'input[type="radio"][aria-label="Past 24 hours"]'
+    'aside input[type="radio"][aria-label="Últimas 24 horas"], '
+    'aside [role="radio"][aria-label="Últimas 24 horas"], '
+    'aside input[type="radio"][aria-label="Past 24 hours"], '
+    'aside [role="radio"][aria-label="Past 24 hours"]'
 )
 SHOW_RESULTS_LINK = re.compile(r"^\s*(Mostrar resultados|Show results)", re.IGNORECASE)
 RESULTS_COUNTER = 'div[componentkey="searchResultsHeaderComponent"]'
@@ -63,6 +65,7 @@ DETAIL_TIMEOUT_MS = 15_000
 SCROLL_STEP_PIXELS = 600
 STABLE_ATTEMPTS = 30
 STABLE_PAUSE_SECONDS = 1.0
+CHECKED_ATTEMPTS = 5
 
 LinkedInSearchReason = Literal[
     "search_box_not_found",
@@ -161,7 +164,7 @@ class LinkedInJobSearch:
         raise LinkedInSearchError(reason="location_mismatch")
 
     async def filter_last_24_hours(self) -> None:
-        all_filters = self._page.locator(ALL_FILTERS_BUTTON).first
+        all_filters = self._page.locator(ALL_FILTERS_BUTTON).filter(visible=True).first
         await self._wait_visible(all_filters, "date_filter_not_found", BOX_TIMEOUT_MS)
         await all_filters.click()
         radio = self._page.locator(LAST_24_HOURS_RADIO).first
@@ -179,6 +182,7 @@ class LinkedInJobSearch:
             )
         await self._wait_visible(target, "date_filter_not_found", BOX_TIMEOUT_MS)
         await target.click()
+        await self._wait_checked(radio)
         apply = (
             self._page.locator("aside")
             .get_by_role("link", name=SHOW_RESULTS_LINK)
@@ -187,6 +191,14 @@ class LinkedInJobSearch:
         await self._wait_visible(apply, "date_filter_not_found", BOX_TIMEOUT_MS)
         await apply.click()
         await self._wait_until_stable()
+
+    async def _wait_checked(self, radio: Locator) -> None:
+        for attempt in range(CHECKED_ATTEMPTS):
+            if await radio.is_checked():
+                return
+            if attempt < CHECKED_ATTEMPTS - 1:
+                self._wait(STABLE_PAUSE_SECONDS)
+        raise LinkedInSearchError(reason="date_filter_not_found")
 
     async def pause(self, seconds: float) -> None:
         self._wait(seconds)
