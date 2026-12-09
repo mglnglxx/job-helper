@@ -13,7 +13,8 @@ Entran:
 - las ofertas de empleo de LinkedIn de las últimas 24 horas, que la búsqueda pide con el filtro de fecha de LinkedIn;
 - los filtros fijos de la búsqueda;
 - la puntuación de cada oferta, de 0 a 100, que job-helper calcula de forma determinista con los pesos de `scoring.rubric`, sin modelo;
-- la visita a los perfiles asociados a una oferta que encaja.
+- la visita a los perfiles asociados a una oferta que encaja;
+- el seguimiento de las solicitudes que la persona marca como solicitadas en job-helper: su etapa, su siguiente paso, los recordatorios y el tablero.
 
 Quedan fuera:
 
@@ -35,8 +36,8 @@ Todo el código de job-helper cumple estas reglas, también el que todavía no e
 
 ## Datos personales
 
-- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil y la memoria semántica quedan en la excepción doméstica (RGPD 2.2.c); el nombre de contratación queda fuera y se trata con la base del interés legítimo (RGPD 6.1.f).
-- **Interesados:** la persona que usa la herramienta, los reclutadores cuyos perfiles visita y las personas que LinkedIn muestra en el equipo de contratación de las ofertas que abre. Sin menores de 14 años.
+- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil, la memoria semántica, el seguimiento de las solicitudes y el texto que la persona pega para actualizarlas quedan en la excepción doméstica (RGPD 2.2.c); el nombre de contratación queda fuera y se trata con la base del interés legítimo (RGPD 6.1.f).
+- **Interesados:** la persona que usa la herramienta, los reclutadores cuyos perfiles visita, las personas que LinkedIn muestra en el equipo de contratación de las ofertas que abre, y los reclutadores que escriben a la persona, cuyo nombre o correo puede venir en el texto que pega para actualizar una solicitud. Sin menores de 14 años.
 - **Categorías especiales:** no.
 - **Estado de la DPIA:** no necesaria, por uso personal y volumen bajo: pocos perfiles al día.
 
@@ -46,7 +47,7 @@ Al abrir una oferta, job-helper lee el nombre visible de la primera persona del 
 
 ### Estado de las ofertas, perfil y memoria semántica
 
-job-helper guarda en `data/offer-state.sqlite` el estado de cada oferta que devuelve la búsqueda: su ID de LinkedIn, su estado (vista, rechazada o solicitada) y la fecha en que se marcó. Nada más. Sirve para no volver a abrir una oferta ya vista, rechazada o solicitada. El fichero vive en `data/`, que git ignora, no sale del ordenador y se conserva hasta que la persona lo borra: job-helper no lo borra ni lo recorta.
+job-helper guarda en `data/offer-state.sqlite` el estado de cada oferta que devuelve la búsqueda: su ID de LinkedIn, su estado (vista, rechazada o solicitada) y la fecha en que se marcó. Del estado no guarda nada más. Sirve para no volver a abrir una oferta ya vista, rechazada o solicitada. El fichero vive en `data/`, que git ignora, no sale del ordenador y se conserva hasta que la persona lo borra: job-helper no lo borra ni lo recorta.
 
 El texto de `profile.md` se lee del fichero local en cada ejecución para sacar los términos del stack, puntuar las ofertas y guardarlo en la memoria semántica.
 
@@ -55,3 +56,11 @@ La memoria semántica guarda el texto del perfil y cada oferta puntuada para que
 Cada ejecución sustituye la copia del perfil, que se conserva hasta la siguiente o hasta que la persona borra la memoria. Una oferta se conserva hasta que han pasado 30 días desde que se guardó y la persona lanza a mano el olvido con `forget_old_offers()`, que borra las guardadas antes de la fecha de corte. Olvidar una oferta o sustituir el perfil borra el vector y sus filas del historial de Mem0, sin bloqueo previo: el texto anterior no queda en ningún fichero de la memoria (LOPDGDD 32). La persona puede borrar la memoria entera a mano, como explica el README.
 
 Ese estado, ese perfil y esa memoria los trata la propia persona usuaria, en su ordenador y para su búsqueda de empleo, sin que nada salga de él: quedan en la excepción doméstica (RGPD 2.2.c) y no necesitan una base del RGPD 6. Para la memoria, la excepción vale mientras se cumplan estas condiciones: todo se guarda y se procesa en el ordenador de la persona, nadie más accede a ella, solo sirve a la búsqueda de empleo de quien usa la herramienta y el nombre de contratación no entra en ella. Si se rompe una, la memoria necesita la base del interés legítimo (RGPD 6.1.f). Las medidas de minimización, conservación, supresión y tratamiento local se mantienen aunque la excepción aplique. La excepción no cubre el nombre de contratación: sigue con la base del apartado anterior y no va al estado de las ofertas, a la memoria, al log ni a ningún fichero.
+
+### Seguimiento de las solicitudes
+
+Al marcar una oferta como solicitada, job-helper la da de alta en el seguimiento, en `data/offer-state.sqlite` y en un espacio propio, aparte del estado de las ofertas. De cada solicitud guarda solo el ID de LinkedIn, el título, la empresa y la URL que la memoria semántica tiene de esa oferta en ese momento, y sus cambios: etapa, siguiente paso y fecha. Sirven para mostrar el tablero y calcular los recordatorios. No guarda nombres ni correos de reclutadores, el texto pegado ni la respuesta del modelo. Las solicitudes se conservan hasta que la persona borra el fichero: job-helper no las borra ni las recorta.
+
+Para actualizar una solicitud, la persona pega un correo o una nota que ha recibido, con una entrada oculta. Ese texto puede traer el nombre o el correo de quien lo escribió. Solo vive en memoria durante la llamada y solo llega al modelo del Ollama local, que devuelve una etapa y un siguiente paso de dos listas cerradas. No va al almacén, a un log, a la memoria semántica, a un mensaje de error ni a ningún fichero.
+
+El seguimiento y el texto pegado los trata la propia persona usuaria, en su ordenador y para su búsqueda de empleo: quedan en la excepción doméstica (RGPD 2.2.c, considerando 18). El texto pegado es correspondencia personal, y la excepción vale para él mientras se cumplan cuatro condiciones: solo llega al Ollama local, no se guarda en ningún sitio, solo sirve a la búsqueda de empleo de quien usa la herramienta y nadie más accede a él. Si se rompe una, el texto necesita la base del interés legítimo (RGPD 6.1.f) y una nota que sustituya a informar a quien lo escribió (RGPD 14.5.b), como el nombre de contratación.

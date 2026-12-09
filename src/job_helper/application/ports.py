@@ -4,6 +4,7 @@ from datetime import date, datetime
 from typing import Literal, Protocol
 
 from job_helper.application.run_log import RunLog
+from job_helper.domain.application_tracking import StageReading, TrackedApplication
 from job_helper.domain.emergency_stop import EmergencyDetection, EmergencyLock
 from job_helper.domain.human_typing import Keystroke
 from job_helper.domain.job_offer import JobOffer
@@ -43,12 +44,34 @@ class OfferMemoryRecord:
     saved_on: date
 
 
+@dataclass(frozen=True, slots=True)
+class RememberedOffer:
+    linkedin_id: str
+    title: str
+    company: str
+    url: str
+
+
 class SemanticMemory(Protocol):
     def save_profile(self, profile: str) -> None: ...
 
     def save_offer(self, record: OfferMemoryRecord) -> None: ...
 
     def forget_offers_saved_before(self, cutoff: date) -> int: ...
+
+    def find_offer(self, linkedin_id: str) -> RememberedOffer | None: ...
+
+
+class TrackedApplicationStore(Protocol):
+    def find(self, linkedin_id: str) -> TrackedApplication | None: ...
+
+    def save(self, application: TrackedApplication) -> None: ...
+
+    def list_all(self) -> tuple[TrackedApplication, ...]: ...
+
+
+class StageClassifier(Protocol):
+    def classify(self, message: str) -> StageReading: ...
 
 
 class RunLogWriter(Protocol):

@@ -34,11 +34,23 @@ _REASONS = MappingProxyType(
             ErrorKind.CONFLICT,
             "La señal session_closed paró la ejecución en {label}; queda bloqueada.",
         ),
+        "not_tracked": _Reason(
+            ErrorKind.NOT_FOUND, "{label} no está en el seguimiento de solicitudes."
+        ),
+        "backwards": _Reason(
+            ErrorKind.CONFLICT, "{label} no puede volver a una etapa anterior."
+        ),
     }
 )
 
 _LABELS = frozenset(
-    {"scoring.rubric", "criteria.accepted_languages", "run.emergency_stop"}
+    {
+        "scoring.rubric",
+        "criteria.accepted_languages",
+        "run.emergency_stop",
+        "application.linkedin_id",
+        "application.stage",
+    }
 )
 
 

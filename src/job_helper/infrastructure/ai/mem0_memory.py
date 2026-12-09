@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from job_helper.application.ports import OfferMemoryRecord
+from job_helper.application.ports import OfferMemoryRecord, RememberedOffer
 
 COLLECTION_NAME = "job_helper"
 USER_ID = "job-helper"
@@ -190,6 +190,28 @@ class Mem0SemanticMemory:
             return self._replace(
                 client,
                 {"kind": OFFER_KIND, "saved_on_day": {"lt": cutoff.toordinal()}},
+            )
+
+    def find_offer(self, linkedin_id: str) -> RememberedOffer | None:
+        client = self._client()
+        with self._memory_failures():
+            found = client.get_all(
+                filters={
+                    "user_id": USER_ID,
+                    "kind": OFFER_KIND,
+                    "linkedin_id": linkedin_id,
+                },
+                top_k=1,
+            )
+            results = found["results"]
+            if not results:
+                return None
+            metadata = results[0].get("metadata") or {}
+            return RememberedOffer(
+                linkedin_id=linkedin_id,
+                title=str(metadata.get("title", "")),
+                company=str(metadata.get("company", "")),
+                url=str(metadata.get("url", "")),
             )
 
     def _client(self) -> Any:

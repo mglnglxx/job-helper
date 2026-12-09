@@ -88,3 +88,21 @@ def test_only_the_run_cell_lists_the_daily_shortlist(notebook):
 
     for tree in trees:
         assert not (_names_in(tree) & FORBIDDEN_NAMES)
+
+
+def test_notebook_calls_new_cells_once(notebook):
+    def count(name: str) -> int:
+        return sum(
+            1
+            for source in _code_sources(notebook)
+            for node in ast.walk(_parse(source))
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == name
+        )
+
+    assert count("update_application_from_message") == 1
+    assert count("show_application_board") == 1
+    index = "".join(notebook["cells"][0]["source"])
+    assert "7. Actualizar" in index
+    assert "8. Mostrar" in index
