@@ -71,11 +71,15 @@ def test_untracked_id_fails_before_memory(ports):
     assert ports.mock_calls == [call.applications.find(ID)]
 
 
-def test_existing_brief_is_returned_without_model(ports):
+@pytest.mark.parametrize("include_remembered", [False, True])
+def test_existing_tracked_brief_is_returned_after_forgetting(ports, include_remembered):
     generated_at = NOW - timedelta(days=1)
     ports.briefs.find.return_value = ApplicationBrief(ID, CONTENT, generated_at)
+    ports.memory.find_offer.return_value = None
 
-    prepared = use_case(ports)(COMMAND)
+    prepared = use_case(ports)(
+        PrepareApplicationBrief(ID, include_remembered=include_remembered)
+    )
 
     assert prepared.generated is False
     assert prepared.generated_at == generated_at
@@ -84,11 +88,19 @@ def test_existing_brief_is_returned_without_model(ports):
     assert ports.mock_calls == [call.applications.find(ID), call.briefs.find(ID)]
 
 
-def test_offer_not_in_memory_fails_before_profile_and_model(ports):
+@pytest.mark.parametrize(
+    ("application", "include_remembered"), [(TRACKED, False), (None, True)]
+)
+def test_offer_not_in_memory_fails_before_profile_and_model(
+    ports, application, include_remembered
+):
+    ports.applications.find.return_value = application
     ports.memory.find_offer.return_value = None
 
     with pytest.raises(DomainError) as raised:
-        use_case(ports)(COMMAND)
+        use_case(ports)(
+            PrepareApplicationBrief(ID, include_remembered=include_remembered)
+        )
 
     assert raised.value.code == "application_brief.linkedin_id.offer_not_in_memory"
     assert ports.mock_calls == [
@@ -96,6 +108,34 @@ def test_offer_not_in_memory_fails_before_profile_and_model(ports):
         call.briefs.find(ID),
         call.memory.find_offer(ID),
     ]
+
+
+def test_remembered_offer_prepares_and_reuses_brief_without_tracking(ports, tmp_path):
+    ports.applications.find.return_value = None
+    remembered = ports.memory.find_offer.return_value
+    store = SqliteApplicationBriefStore(tmp_path / "offer-state.sqlite")
+    prepare = use_case(ports, briefs=store)
+    command = PrepareApplicationBrief(ID, include_remembered=True)
+
+    prepared = prepare(command)
+    cached = prepare(command)
+
+    assert prepared.generated is True
+    assert cached.generated is False
+    assert prepared.generated_at == cached.generated_at == NOW
+    assert (prepared.linkedin_id, prepared.title, prepared.company, prepared.url) == (
+        remembered.linkedin_id,
+        remembered.title,
+        remembered.company,
+        remembered.url,
+    )
+    assert cached.role == prepared.role == CONTENT.role
+    assert store.find(ID) == ApplicationBrief(ID, CONTENT, NOW)
+    assert ports.applications.mock_calls == [call.find(ID), call.find(ID)]
+    ports.profile_source.read_profile.assert_called_once_with()
+    ports.generator.generate.assert_called_once_with(
+        BriefRequest(remembered.title, remembered.company, DESCRIPTION, PROFILE)
+    )
 
 
 @pytest.mark.parametrize("reason", ["not_found", "unreadable"])

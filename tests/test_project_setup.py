@@ -11,6 +11,7 @@ PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())
 BASE_DEPENDENCIES = {
     "playwright",
     "jupyter",
+    "ipywidgets",
     "pydantic",
     "pyyaml",
     "langgraph-checkpoint-sqlite",
@@ -20,6 +21,7 @@ BASE_DEPENDENCIES = {
 DEV_DEPENDENCIES = {"pytest", "ruff", "import-linter"}
 LAYERS = [
     "job_helper.composition",
+    "job_helper.presentation",
     "job_helper.infrastructure",
     "job_helper.application",
     "job_helper.domain",

@@ -1,0 +1,458 @@
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, Mock, call
+
+import pytest
+from ipywidgets import Textarea, Widget
+
+from job_helper import composition
+from job_helper.application.build_application_board import (
+    ApplicationBoard,
+    BoardCard,
+    BoardColumn,
+    BoardSummary,
+    BuildApplicationBoard,
+)
+from job_helper.application.build_daily_shortlist import (
+    DailyShortlist,
+    ShortlistedOffer,
+)
+from job_helper.application.forget_old_offers import ForgetOldOffers, ForgottenOffers
+from job_helper.application.list_preparation_offers import ListPreparationOffers
+from job_helper.application.mark_offer import MarkedOffer, MarkOffer
+from job_helper.application.ports import OfferChoice
+from job_helper.application.prepare_application_brief import (
+    PrepareApplicationBrief,
+    PreparedBrief,
+)
+from job_helper.application.update_application_stage import (
+    UpdateApplicationStage,
+    UpdatedApplication,
+)
+from job_helper.domain.application_tracking import ApplicationStage, NextStep
+from job_helper.domain.job_offer import JobOffer, Modality
+from job_helper.domain.offer_scoring import OfferScore
+from job_helper.domain.offer_state import OfferStatus
+from job_helper.presentation.notebook import (
+    make_applications_interface,
+    make_daily_shortlist_interface,
+    make_prepare_application_interface,
+)
+
+TECHNICAL_ERROR = "Ha ocurrido un error técnico."
+
+
+def offer(linkedin_id, title, company, total):
+    return ShortlistedOffer(
+        JobOffer(
+            linkedin_id,
+            title,
+            company,
+            Modality.REMOTE,
+            "Descripción de prueba",
+            f"https://example.test/{linkedin_id}",
+        ),
+        OfferScore(90, 90, 90, 90, 90, 90, total),
+    )
+
+
+def printed(output):
+    return "".join(record["text"] for record in output.outputs)
+
+
+def assert_choices(selector, expected):
+    assert [linkedin_id for _, linkedin_id in selector.options] == [
+        linkedin_id for linkedin_id, _, _ in expected
+    ]
+    for (label, _), (_, title, company) in zip(selector.options, expected, strict=True):
+        assert title in label
+        assert company in label
+
+
+def test_daily_shortlist_updates_choices_and_output(monkeypatch):
+    first = offer("11", "Analista", "Acme", 92)
+    second = offer("22", "Ingeniera", "Beta", 81)
+    last = offer("33", "Desarrolladora", "Gamma", 73)
+    search = AsyncMock(
+        side_effect=[
+            DailyShortlist((first, second)),
+            DailyShortlist((last,)),
+            RuntimeError("fallo sintético interno"),
+            DailyShortlist(()),
+        ]
+    )
+    monkeypatch.setattr(composition, "run_daily_shortlist", search)
+    button, output, selector, *_ = composition.show_daily_shortlist_interface().children
+
+    assert button.description == "Buscar ofertas"
+    search.assert_not_called()
+    button.click()
+
+    search.assert_awaited_once_with()
+    assert_choices(selector, [("11", "Analista", "Acme"), ("22", "Ingeniera", "Beta")])
+    assert selector.value is None
+    for item in (first, second):
+        assert item.offer.title in printed(output)
+        assert item.offer.company in printed(output)
+        assert f"Total: {item.score.total}" in printed(output)
+
+    selector.value = "22"
+    button.click()
+
+    assert_choices(selector, [("33", "Desarrolladora", "Gamma")])
+    assert "Desarrolladora" in printed(output)
+    assert "Analista" not in printed(output)
+    assert selector.value is None
+
+    selector.value = "33"
+    button.click()
+
+    assert_choices(selector, [("33", "Desarrolladora", "Gamma")])
+    assert selector.value == "33"
+    assert printed(output) == TECHNICAL_ERROR
+
+    button.click()
+
+    assert search.await_args_list == [call(), call(), call(), call()]
+    assert selector.options == ()
+    assert selector.value is None
+    assert "Ninguna oferta" in printed(output)
+
+
+def test_shortlist_actions_use_selected_offer_and_own_output(monkeypatch):
+    search = AsyncMock(
+        return_value=DailyShortlist(
+            (
+                offer("11", "Analista", "Acme", 92),
+                offer("22", "Ingeniera", "Beta", 81),
+            )
+        )
+    )
+    mark = Mock(
+        side_effect=(
+            MarkedOffer("22", OfferStatus.REJECTED),
+            MarkedOffer("11", OfferStatus.APPLIED, ApplicationStage.APPLIED),
+            MarkedOffer("11", OfferStatus.APPLIED, ApplicationStage.APPLIED),
+            RuntimeError("FALLO_SINTÉTICO_RECHAZO"),
+        )
+    )
+    prepare = Mock(side_effect=(None, RuntimeError("fallo sintético de preparación")))
+    forget = Mock(return_value=ForgottenOffers(4))
+    monkeypatch.setattr(composition, "run_daily_shortlist", search)
+    monkeypatch.setattr(composition, "mark_offer", lambda: mark)
+    monkeypatch.setattr(composition, "prepare_application_brief", lambda: prepare)
+    monkeypatch.setattr(composition, "forget_old_offers", lambda: forget)
+    (
+        search_button,
+        search_output,
+        selector,
+        reject,
+        reject_output,
+        apply,
+        apply_output,
+        forget_button,
+        forget_output,
+    ) = composition.show_daily_shortlist_interface().children
+    assert reject.description == "Rechazar"
+    search_button.click()
+    search_text = printed(search_output)
+
+    selector.value = "22"
+    reject.click()
+
+    mark.assert_called_once_with(MarkOffer("22", OfferStatus.REJECTED))
+    prepare.assert_not_called()
+    rejected = printed(reject_output)
+    assert "22" in rejected and "rechazada" in rejected
+    assert apply_output.outputs == forget_output.outputs == ()
+
+    selector.value = "11"
+    apply.click()
+
+    assert mark.call_args == call(MarkOffer("11", OfferStatus.APPLIED))
+    prepare.assert_called_once_with(PrepareApplicationBrief("11"))
+    assert "solicitada" in printed(apply_output)
+    assert "Hoja lista" in printed(apply_output)
+    assert "notebook de preparación" in printed(apply_output)
+    assert printed(reject_output) == rejected
+
+    apply.click()
+
+    partial_result = printed(apply_output)
+    assert mark.call_args_list == [
+        call(MarkOffer("22", OfferStatus.REJECTED)),
+        call(MarkOffer("11", OfferStatus.APPLIED)),
+        call(MarkOffer("11", OfferStatus.APPLIED)),
+    ]
+    assert prepare.call_args_list == [call(PrepareApplicationBrief("11"))] * 2
+    assert "solicitada" in partial_result
+    assert "No se pudo generar la hoja" in partial_result
+    assert TECHNICAL_ERROR in partial_result
+    assert "fallo sintético" not in partial_result
+
+    forget_button.click()
+
+    forget.assert_called_once_with(ForgetOldOffers())
+    assert "4" in printed(forget_output) and "olvidadas" in printed(forget_output)
+    assert printed(search_output) == search_text
+    assert printed(reject_output) == rejected
+    assert printed(apply_output) == partial_result
+    assert apply.description == "Marcar como solicitada"
+    assert forget_button.description == "Olvidar ofertas antiguas"
+
+    forgotten = printed(forget_output)
+    selector.value = "22"
+    reject.click()
+
+    assert mark.call_count == 4
+    assert mark.call_args == call(MarkOffer("22", OfferStatus.REJECTED))
+    assert prepare.call_count == 2
+    assert printed(reject_output) == TECHNICAL_ERROR
+    assert printed(search_output) == search_text
+    assert printed(apply_output) == partial_result
+    assert printed(forget_output) == forgotten
+    assert not reject.disabled
+
+
+def test_update_stage_clears_and_does_not_echo_input(monkeypatch, capsys, caplog):
+    applied_stage = ApplicationStage.APPLIED
+    interview_stage = ApplicationStage.INTERVIEW
+    wait = NextStep.WAIT_FOR_RESPONSE
+    prepare = NextStep.PREPARE_INTERVIEW
+    first = BoardCard(
+        "11",
+        "Analista",
+        "Acme",
+        "https://example.test/11",
+        applied_stage,
+        wait,
+        1,
+        False,
+    )
+    second = replace(
+        first,
+        linkedin_id="22",
+        title="Ingeniera",
+        company="Beta",
+        url="https://example.test/22",
+    )
+    initial_board = ApplicationBoard(
+        (BoardColumn(applied_stage, (first, second)),), (), BoardSummary(2, 0, 0, 0, 0)
+    )
+    updated_board = ApplicationBoard(
+        (
+            BoardColumn(applied_stage, (first,)),
+            BoardColumn(
+                interview_stage,
+                (replace(second, stage=interview_stage, next_step=prepare),),
+            ),
+        ),
+        (),
+        BoardSummary(2, 0, 1, 0, 0),
+    )
+    read_board = Mock(return_value=initial_board)
+    monkeypatch.setattr(composition, "build_application_board", lambda: read_board)
+    widgets = composition.show_applications_interface().children
+    board, selector, message, button, output = widgets
+    note_lines = ("NOTA_SINTÉTICA_ENTREVISTA", "Segunda línea de prueba")
+    synthetic_note = "\n\n".join(note_lines)
+
+    def update_stage(command):
+        assert command == UpdateApplicationStage("22", synthetic_note)
+        assert message.value == ""
+        if update.call_count == 2:
+            raise RuntimeError(synthetic_note)
+        read_board.return_value = updated_board
+        return UpdatedApplication("22", interview_stage, prepare, True)
+
+    update = Mock(side_effect=update_stage)
+    monkeypatch.setattr(composition, "update_application_stage", lambda: update)
+    assert isinstance(message, Textarea)
+    assert message.value == ""
+    assert button.description == "Actualizar etapa"
+    assert_choices(selector, [("11", "Analista", "Acme"), ("22", "Ingeniera", "Beta")])
+    assert read_board.call_args_list == [call(BuildApplicationBoard())]
+    assert "entrevistas 0" in board.value
+
+    selector.value = "22"
+    message.value = synthetic_note
+    button.click()
+
+    update.assert_called_once_with(UpdateApplicationStage("22", synthetic_note))
+    assert message.value == ""
+    assert selector.value == "22"
+    assert "22" in printed(output) and "entrevista" in printed(output).lower()
+    assert "preparar la entrevista" in board.value.lower()
+    assert "entrevistas 1" in board.value
+    assert "Ingeniera" in board.value and "Beta" in board.value
+    assert read_board.call_args_list == [call(BuildApplicationBoard())] * 2
+    widget_state = repr(Widget.get_manager_state(widgets=widgets))
+    assert all(line not in widget_state for line in note_lines)
+
+    message.value = synthetic_note
+    button.click()
+
+    assert (
+        update.call_args_list
+        == [call(UpdateApplicationStage("22", synthetic_note))] * 2
+    )
+    assert message.value == ""
+    assert selector.value == "22"
+    assert printed(output) == TECHNICAL_ERROR
+    assert "entrevistas 1" in board.value
+    widget_state = repr(Widget.get_manager_state(widgets=widgets))
+    captured = capsys.readouterr()
+    assert all(
+        line not in widget_state + caplog.text + captured.out + captured.err
+        for line in note_lines
+    )
+
+    message.value = "  "
+    button.click()
+
+    assert message.value == ""
+    assert "vacío" in printed(output)
+    assert update.call_count == 2
+
+
+def test_show_brief_uses_selected_offer(monkeypatch):
+    read_choices = Mock(
+        return_value=(
+            OfferChoice("11", "Analista", "Acme"),
+            OfferChoice("22", "Analista", "Acme"),
+        )
+    )
+    prepare = Mock(
+        return_value=PreparedBrief(
+            "22",
+            "Analista",
+            "Acme",
+            "https://example.test/22",
+            ("Alcance del puesto",),
+            ("Ejemplo de presentación",),
+            ("Pregunta de prueba",),
+            ("Revisar el rol",),
+            datetime(2026, 12, 9, tzinfo=UTC),
+            True,
+        )
+    )
+    monkeypatch.setattr(composition, "list_preparation_offers", lambda: read_choices)
+    monkeypatch.setattr(composition, "prepare_application_brief", lambda: prepare)
+    selector, button, output = composition.show_prepare_application_interface().children
+
+    read_choices.assert_called_once_with(ListPreparationOffers())
+    assert_choices(selector, [("11", "Analista", "Acme"), ("22", "Analista", "Acme")])
+    assert button.description == "Ver hoja de preparación"
+    prepare.assert_not_called()
+
+    selector.value = "22"
+    button.click()
+
+    prepare.assert_called_once_with(
+        PrepareApplicationBrief("22", include_remembered=True)
+    )
+    (result,) = output.outputs
+    assert result["output_type"] == "display_data"
+    html = result["data"]["text/html"]
+    assert "<article" in html
+    assert "Analista" in html and "Acme" in html
+    for point in (
+        "Alcance del puesto",
+        "Ejemplo de presentación",
+        "Pregunta de prueba",
+        "Revisar el rol",
+    ):
+        assert point in html
+
+
+def test_actions_require_a_selection():
+    options = (("Analista · Acme", "11"),)
+    error = composition.describe_error
+    reject, apply, update, show = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+    _, _, _, reject_button, reject_output, apply_button, apply_output, *_ = (
+        make_daily_shortlist_interface(
+            search=AsyncMock(),
+            reject=reject,
+            mark_applied=apply,
+            forget=AsyncMock(),
+            describe_error=error,
+        ).children
+    )
+    _, _, message, update_button, update_output = make_applications_interface(
+        read_board=AsyncMock(
+            return_value=(composition.ApplicationBoardHtml("<div></div>"), options)
+        ),
+        update=update,
+        describe_error=error,
+    ).children
+    _, show_button, show_output = make_prepare_application_interface(
+        read_options=AsyncMock(return_value=options),
+        show_brief=show,
+        describe_error=error,
+    ).children
+    empty_selector, empty_button, empty_output = make_prepare_application_interface(
+        read_options=AsyncMock(return_value=()),
+        show_brief=show,
+        describe_error=error,
+    ).children
+
+    message.value = "BORRADOR_SINTÉTICO"
+    for button in (
+        reject_button,
+        apply_button,
+        update_button,
+        show_button,
+        empty_button,
+    ):
+        button.click()
+
+    for action in (reject, apply, update, show):
+        action.assert_not_called()
+    assert (
+        printed(reject_output)
+        == printed(apply_output)
+        == printed(show_output)
+        == "Selecciona una oferta."
+    )
+    assert printed(update_output) == "Selecciona una solicitud."
+    assert message.value == ""
+    assert empty_selector.options == ()
+    assert printed(empty_output) == "No hay ofertas disponibles para preparar."
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_long_actions_disable_button_until_finished(fails):
+    async def click_while_running():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def search_result():
+            started.set()
+            await release.wait()
+            if fails:
+                raise RuntimeError("fallo sintético")
+            return "Búsqueda terminada", ()
+
+        search = AsyncMock(side_effect=search_result)
+        button, output, *_ = make_daily_shortlist_interface(
+            search=search,
+            reject=AsyncMock(),
+            mark_applied=AsyncMock(),
+            forget=AsyncMock(),
+            describe_error=composition.describe_error,
+        ).children
+
+        button.click()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert button.disabled
+        button.click()
+
+        release.set()
+        await asyncio.sleep(0)
+
+        search.assert_awaited_once_with()
+        assert not button.disabled
+        assert printed(output) == (TECHNICAL_ERROR if fails else "Búsqueda terminada")
+
+    asyncio.run(click_while_running())

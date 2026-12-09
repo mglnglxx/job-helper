@@ -54,6 +54,13 @@ class RememberedOffer:
     description: str = field(default="", repr=False)
 
 
+@dataclass(frozen=True, slots=True)
+class OfferChoice:
+    linkedin_id: str
+    title: str
+    company: str
+
+
 class SemanticMemory(Protocol):
     def save_profile(self, profile: str) -> None: ...
 
@@ -62,6 +69,8 @@ class SemanticMemory(Protocol):
     def forget_offers_saved_before(self, cutoff: date) -> int: ...
 
     def find_offer(self, linkedin_id: str) -> RememberedOffer | None: ...
+
+    def list_offers(self) -> tuple[OfferChoice, ...]: ...
 
 
 class TrackedApplicationStore(Protocol):

@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from job_helper.application.ports import OfferMemoryRecord, RememberedOffer
+from job_helper.application.ports import OfferChoice, OfferMemoryRecord, RememberedOffer
 from job_helper.infrastructure.ai.mem0_memory import (
     FORGET_BATCH_SIZE,
+    OFFER_LIST_BATCH_SIZE,
     Mem0SemanticMemory,
     Mem0Settings,
     SemanticMemoryError,
@@ -818,3 +819,66 @@ def test_find_offer_failure_is_memory_failed_without_leaking(tmp_path):
     assert raised.value.reason == "memory_failed"
     assert isinstance(raised.value.__cause__, RuntimeError)
     assert "12345" not in str(raised.value)
+
+
+def test_list_offers_returns_empty_when_memory_is_empty(tmp_path):
+    memory, _ = nested_memory(tmp_path)
+
+    assert memory.list_offers() == ()
+
+
+def test_list_offers_filters_by_user_and_kind_and_projects_choices(tmp_path):
+    memory, fake = nested_memory(tmp_path)
+    memory.save_profile(SECRET_PROFILE)
+    memory.save_offer(offer("77", title="Analista", company="Beta"))
+    fake.add(
+        "Oferta de otro usuario",
+        user_id="otro-usuario",
+        metadata={
+            "kind": "offer",
+            "linkedin_id": "78",
+            "title": "Desarrollador",
+            "company": "Acme",
+        },
+        infer=False,
+    )
+    fake.get_all_calls.clear()
+
+    assert memory.list_offers() == (OfferChoice("77", "Analista", "Beta"),)
+    assert fake.get_all_calls == [
+        ({"user_id": "job-helper", "kind": "offer"}, OFFER_LIST_BATCH_SIZE)
+    ]
+
+
+def test_list_offers_grows_limit_until_query_is_incomplete(tmp_path):
+    memory, fake = nested_memory(tmp_path)
+    linkedin_ids = [str(index) for index in range(2 * OFFER_LIST_BATCH_SIZE)]
+    for linkedin_id in linkedin_ids:
+        memory.save_offer(offer(linkedin_id))
+    fake.get_all_calls.clear()
+
+    choices = memory.list_offers()
+
+    assert sorted(choice.linkedin_id for choice in choices) == sorted(linkedin_ids)
+    limits = []
+    for filters, limit in fake.get_all_calls:
+        assert filters == {"user_id": "job-helper", "kind": "offer"}
+        limits.append(limit)
+    assert len(limits) >= 2
+    assert limits == sorted(set(limits))
+    assert limits[-2] <= len(linkedin_ids) < limits[-1]
+
+
+def test_list_offers_failure_is_memory_failed_without_leaking(tmp_path):
+    class Broken(FakeMem0):
+        def get_all(self, *, filters, top_k):
+            raise RuntimeError(SECRET_DESCRIPTION)
+
+    memory = build_memory(tmp_path / "data", Broken(tmp_path / "h.db"), [])
+
+    with pytest.raises(SemanticMemoryError) as raised:
+        memory.list_offers()
+
+    assert raised.value.reason == "memory_failed"
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    assert SECRET_DESCRIPTION not in str(raised.value)

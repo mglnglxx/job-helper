@@ -1,6 +1,6 @@
 # job-helper
 
-Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de LinkedIn que mejor encajan con tu perfil: las busca con Playwright conectado a tu Chrome por CDP y las puntúa con una función determinista, con los pesos de tu `criteria.yaml`. La interfaz es un [notebook de Jupyter](#notebook). No usa APIs de pago.
+Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de LinkedIn que mejor encajan con tu perfil: las busca con Playwright conectado a tu Chrome por CDP y las puntúa con una función determinista, con los pesos de tu `criteria.yaml`. La lista diaria, el seguimiento y la preparación de candidaturas se usan desde [tres notebooks de Jupyter](#notebooks). No usa APIs de pago.
 
 El repositorio contiene el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. Cada capa tiene:
 
@@ -60,7 +60,7 @@ Chrome se abre con ese perfil en la página de inicio de sesión de LinkedIn. In
 
 `chrome_session()`, de `job_helper.composition`, devuelve la sesión, que se usa con `async with`. Al abrirse, lanza Chrome visible con el perfil, elige un puerto libre en `127.0.0.1`, lo guarda en `data/chrome-port` y se conecta por CDP. Después comprueba que existe la cookie `li_at` de LinkedIn, sin leer su valor; si falta, para con un error que pide `first_login`. Si el perfil ya está abierto en otro Chrome, por ejemplo en un primer login sin cerrar, la sesión para con el motivo `chrome_exited`: cierra ese Chrome antes de abrirla.
 
-Al salir del bloque, o si la sesión falla al abrirse, cierra Chrome y borra `data/chrome-port`. `keep_open()` suelta la conexión y borra `data/chrome-port` sin cerrar Chrome: la usa la celda de la lista diaria del notebook cuando la ejecución para por una señal de freno, y con cualquier otro final esa celda cierra Chrome. Git ignora `.job-helper/` y `data/`, así que el perfil con tu sesión no se sube al repositorio.
+Al salir del bloque, o si la sesión falla al abrirse, cierra Chrome y borra `data/chrome-port`. Si la búsqueda de la lista diaria para por una señal de freno, llama a `keep_open()`, que suelta la conexión y borra `data/chrome-port` sin cerrar Chrome. Git ignora `.job-helper/` y `data/`, así que el perfil con tu sesión no se sube al repositorio.
 
 ## Freno de emergencia y log
 
@@ -72,7 +72,7 @@ Cada ejecución empieza con `start_run`, de `job_helper.composition`, que devuel
 
 Si coinciden varias, gana `captcha`, luego `session_closed` y luego `unusual_activity`. Los frames de telemetría no cuentan nunca, estén visibles o no: los de `li.protechts.net`, `cs.ns1p.net` y `merchantpool1.linkedin.com`, y el reCAPTCHA enterprise invisible de `www.google.com/recaptcha/enterprise/anchor`.
 
-Al parar, escribe `data/emergency-stop.lock`, un JSON con la señal, la hora en que se detectó y el id de la ejecución, y sale con el error `run.emergency_stop.<señal>`. Mientras ese fichero exista, ninguna ejecución empieza: sale el error `run.emergency_stop.locked`. job-helper no borra el fichero, no reintenta y no resuelve ni salta ninguna verificación. En el notebook, la celda de la lista diaria deja Chrome abierto en la página donde apareció la señal, y su mensaje de error añade cómo seguir: la verificación puede ser invisible, así que usa esa ventana de Chrome; después cierra Chrome, borra `data/emergency-stop.lock` y vuelve a ejecutar la celda. Con `run.emergency_stop.locked` o cualquier otro error, la celda cierra Chrome. `first_login` funciona con el bloqueo puesto, por si hay que volver a iniciar sesión.
+Al parar, escribe `data/emergency-stop.lock`, un JSON con la señal, la hora en que se detectó y el id de la ejecución, y sale con el error `run.emergency_stop.<señal>`. Mientras ese fichero exista, ninguna ejecución empieza: sale el error `run.emergency_stop.locked`. job-helper no borra el fichero, no reintenta y no resuelve ni salta ninguna verificación. La búsqueda deja Chrome abierto en la página donde apareció la señal. El mensaje debajo de «Buscar ofertas» indica cómo seguir. Usa esa ventana de Chrome, ya que la verificación puede ser invisible. Después cierra Chrome, borra `data/emergency-stop.lock` y vuelve a pulsar «Buscar ofertas». Con `run.emergency_stop.locked` o cualquier otro error, la búsqueda cierra Chrome. `first_login` funciona con el bloqueo puesto, por si hay que volver a iniciar sesión.
 
 Cada ejecución deja un JSON en `data/runs/<id de la ejecución>.json`, también la que no empieza por el bloqueo, la que para por una señal y la que falla. Lleva estas claves:
 
@@ -112,7 +112,7 @@ Una oferta que no se abre no termina la ejecución. El motivo es `offer_card_not
 
 `build_daily_shortlist(session.page)`, de `job_helper.composition`, devuelve la lista diaria conectada a la página de la sesión de Chrome; la sesión la abres y la cierras tú, con `async with chrome_session()`. Recibe un `BuildDailyShortlist` (de `job_helper.application.build_daily_shortlist`) con los criterios (`criteria`) y devuelve, con `await`, un `DailyShortlist`. Su `offers` tiene como mucho 5 `ShortlistedOffer`, de mayor a menor total, cada uno con la oferta (`offer`) y su puntuación (`score`): las seis subpuntuaciones y el total.
 
-La lista diaria abre su propia ejecución con `start_run` y un presupuesto con los `daily_limits` de los criterios, así que respeta el bloqueo del freno y deja su log. Dentro de ella, en este orden, lee `profile.md` y lo guarda en la [memoria semántica](#memoria-semántica), lee los IDs de `data/offer-state.sqlite`, espera una vez el retardo inicial, que suma en `paused_seconds`, y busca con esos IDs como `seen_ids`: una oferta ya vista, rechazada o solicitada no se vuelve a abrir. Puntúa cada oferta que devuelve la búsqueda, la guarda en la memoria con su total y la fecha de hoy, en el orden en que se abrieron, y solo después las marca como vistas, entren o no en la lista. Después descarta las de total menor que `scoring.fit_threshold` y se queda con las 5 de mayor total; entre totales iguales, en el orden en que se abrieron. Si un paso de búsqueda falla cuando ya hay ofertas encontradas y sin señal de freno, la lista sale de esas ofertas, que se puntúan, se guardan y se marcan como vistas igual. Si la ejecución está bloqueada, una señal de freno la para o falla un paso sin ofertas encontradas, el error sale tal cual y no hay lista; si la búsqueda no termina o la memoria falla, no se marca ninguna oferta y la ejecución termina como `failed`.
+La lista diaria abre su propia ejecución con `start_run` y un presupuesto con los `daily_limits` de los criterios, así que respeta el bloqueo del freno y deja su log. Dentro de ella, en este orden, lee `profile.md` y lo guarda en la [memoria semántica](#memoria-semántica), lee los IDs de `data/offer-state.sqlite`, espera una vez el retardo inicial, que suma en `paused_seconds`, y busca con esos IDs como `seen_ids`: una oferta ya vista, rechazada o solicitada no se vuelve a abrir. Puntúa cada oferta que devuelve la búsqueda, la guarda en la memoria con su total y la fecha de hoy, en el orden en que se abrieron, y solo después las marca como vistas, entren o no en la lista. Después descarta las de total menor que `scoring.fit_threshold` y se queda con las 5 de mayor total; entre totales iguales, en el orden en que se abrieron. Si un paso de búsqueda falla cuando ya hay ofertas encontradas y sin señal de freno, la lista sale de esas ofertas, que se puntúan, se guardan y se marcan como vistas igual. Si la ejecución está bloqueada, una señal de freno la para o falla un paso sin ofertas encontradas, el caso de uso propaga el error. Esa ejecución termina sin generar una lista nueva y el desplegable conserva las opciones de la última lista válida. Si la búsqueda no termina o la memoria falla, no se marca ninguna oferta y la ejecución termina como `failed`.
 
 La puntuación es determinista: no usa modelos ni azar, y las mismas entradas dan siempre el mismo resultado. Cada criterio de `scoring.rubric` da una subpuntuación entera de 0 a 100:
 
@@ -165,28 +165,25 @@ rm -rf data/mem0-qdrant data/mem0_history.db data/mem0
 
 ## Seguimiento de las solicitudes
 
-Marcar una oferta como solicitada la da de alta en el seguimiento, en la etapa «Solicitada», con el siguiente paso «esperar respuesta» y la fecha de ese momento. El título, la empresa y la URL los copia de la [memoria semántica](#memoria-semántica); si la oferta ya no está en ella, la solicitud entra solo con el ID y la URL `https://www.linkedin.com/jobs/view/<id>`, y el tablero la nombra por su ID. Marcar otra vez una oferta que ya está en el seguimiento no crea otra solicitud ni la cambia. Las ofertas marcadas como solicitadas antes de que existiera el seguimiento entran al marcarlas otra vez. Si la memoria falla en el alta, no se marca la oferta ni se crea la solicitud, y basta con relanzar la celda.
+Marcar una oferta como solicitada la da de alta en el seguimiento, en la etapa «Solicitada», con el siguiente paso «esperar respuesta» y la fecha de ese momento. Copia el título, la empresa y la URL de la [memoria semántica](#memoria-semántica). Si la oferta ya no está allí, la solicitud entra con el ID y la URL `https://www.linkedin.com/jobs/view/<id>`, y el tablero la nombra por su ID. Marcar otra vez una oferta que ya está en el seguimiento no crea otra solicitud ni la cambia. Las ofertas marcadas como solicitadas antes de que existiera el seguimiento entran al marcarlas otra vez. Si la memoria falla en el alta, la oferta y el seguimiento quedan como estaban. Puedes volver a pulsar «Marcar como solicitada».
 
 Las etapas, en orden, son «Solicitada», «Respondida», «Entrevista», «Oferta» y «Rechazada». Una solicitud avanza a cualquier etapa posterior, saltando las que haga falta, y nunca vuelve a una anterior; a «Rechazada» se llega desde cualquiera, y de ahí ya no se avanza. Los siguientes pasos son «esperar respuesta», «preparar la entrevista», «enviar documentación», «responder al reclutador», «negociar la oferta» y «nada». Cada cambio de etapa o de siguiente paso queda guardado con su fecha en UTC.
 
-Para actualizar una solicitud, la celda del notebook pide su ID y después el texto del correo o la nota que recibiste, con una entrada oculta que no queda en la celda ni en su salida. El modelo `qwen3:4b-instruct` del Ollama local lee el texto y devuelve una etapa y un siguiente paso de esas listas, en JSON con esquema. La celda dice la etapa y el siguiente paso resultantes, o que la solicitud sigue igual si coinciden con los actuales. Nada cambia si:
+En `applications.ipynb`, elige una solicitud por título y empresa, pega el correo o la nota en «Correo o nota» y pulsa «Actualizar etapa». El campo multilínea muestra el texto mientras lo editas y se vacía al pulsar el botón, aunque la actualización falle. El modelo `qwen3:4b-instruct` del Ollama local recibe el texto íntegro, con sus saltos de línea, y devuelve una etapa y un siguiente paso de esas listas, en JSON con esquema. Debajo del botón aparece la etapa y el siguiente paso resultantes, o un aviso si la solicitud sigue igual. Tras una actualización correcta, la vista vuelve a cargar el tablero.
 
-- el ID no está en el seguimiento: `application.linkedin_id.not_tracked`, sin llamar al modelo;
-- el mensaje está vacío: `empty_message`, sin llamar al modelo;
-- el modelo da una etapa anterior a la actual: `application.stage.backwards`;
-- el clasificador falla: `StageClassifierError` con su motivo, `invalid_config` si la URL de Ollama no es local o el modelo no es válido, `ollama_unavailable` si Ollama no responde, `model_not_found` si falta el modelo e `invalid_response` si la respuesta no es JSON, le faltan o le sobran claves o trae un valor fuera de las listas.
+Si falta la selección o el mensaje está vacío, el botón pide el dato que falta sin llamar al modelo. Si la solicitud elegida ya no está en el seguimiento, el error es `application.linkedin_id.not_tracked`, también sin llamar al modelo. La solicitud queda como estaba si el modelo da una etapa anterior a la actual (`application.stage.backwards`) o si falla el clasificador. Cuando falla el clasificador, aparece su motivo de error. `invalid_config` indica que la URL de Ollama no es local o que el modelo no es válido. `ollama_unavailable` indica que Ollama no responde. `model_not_found` indica que falta el modelo e `invalid_response` que la respuesta incumple el esquema.
 
-El texto pegado solo vive en memoria durante la llamada y solo llega al Ollama local. No se guarda en el almacén, en un log, en la memoria semántica ni en ningún fichero, y ni los errores ni sus causas lo llevan, como tampoco la respuesta del modelo.
+El texto pegado solo vive en memoria durante la edición y la actualización y solo llega al Ollama local. El texto y la respuesta en bruto del modelo quedan fuera de las salidas, los errores, los logs, la memoria semántica y los ficheros, incluido el estado de los widgets. Mantén desactivado su guardado como se indica en [Notebooks](#notebooks).
 
 Una solicitud pide seguimiento cuando lleva 7 días completos o más en «Solicitada», o 5 o más en «Entrevista», desde su último cambio. El cálculo no usa IA.
 
-El tablero tiene una columna por etapa, en ese orden. En cada columna, las tarjetas van de la que más días lleva en la etapa a la que menos, y cada una muestra el título, o el ID si no lo hay, la empresa, el enlace, el siguiente paso y esos días. Las tarjetas con una hoja de preparación guardada indican «Hoja lista». Encima van los seguimientos pendientes, de más a menos días, y el resumen de los últimos 7 días: cuántas solicitudes entraron en «Solicitada», «Respondida», «Entrevista» y «Oferta», y cuántos seguimientos hay pendientes. El HTML escapa todo el texto y no carga scripts ni recursos externos. Solo enlaza URLs `http://` o `https://`; con otra URL, la tarjeta sale sin enlace. Si falla la lectura del almacén, la celda muestra el error.
+El tablero tiene una columna por etapa, en ese orden. En cada columna, las tarjetas van de la que más días lleva en la etapa a la que menos, y cada una muestra el título, o el ID si no lo hay, la empresa, el enlace, el siguiente paso y esos días. Las tarjetas con una hoja de preparación guardada indican «Hoja lista». Encima van los seguimientos pendientes, de más a menos días, y el resumen de los últimos 7 días: cuántas solicitudes entraron en «Solicitada», «Respondida», «Entrevista» y «Oferta», y cuántos seguimientos hay pendientes. El HTML escapa todo el texto y no carga scripts ni recursos externos. Solo enlaza URLs `http://` o `https://`. Si falla la lectura del almacén, el error aparece en el lugar del tablero.
 
 El seguimiento vive en `data/offer-state.sqlite`, en su propio espacio de nombres, `("tracked_applications",)`. De cada solicitud guarda solo el ID de LinkedIn, el título, la empresa, la URL y sus cambios: etapa, siguiente paso y fecha. Se conserva hasta que borres el fichero como explica la [lista diaria](#lista-diaria).
 
 ## Hoja de preparación
 
-Al marcar una oferta como solicitada en el notebook, job-helper prepara una hoja para la primera llamada. Abre la hoja con `show_application_brief(linkedin_id)`. Si falta, la celda la genera en ese momento. Cada solicitud conserva la primera hoja guardada.
+Al marcar una oferta como solicitada, job-helper prepara una hoja para la primera llamada. En `prepare_application.ipynb`, elige una oferta por título y empresa y pulsa «Ver hoja de preparación». El desplegable reúne las ofertas de la memoria semántica y las solicitudes en seguimiento, con una opción por ID. Si ambas fuentes están vacías, la vista te indica que aún no hay ofertas para preparar. El botón muestra la hoja guardada o la genera si falta. También puedes preparar una oferta recordada antes de solicitarla. Una solicitud en seguimiento conserva su hoja aunque la oferta se olvide de la memoria semántica.
 
 El modelo de chat de Ollama recibe en tu ordenador el título, la empresa y la descripción que guarda la memoria semántica, y el texto de `profile.md`. La descripción y el perfil aportan hasta 8.000 caracteres cada uno. El nombre de contratación queda fuera de la petición. La hoja se organiza en cuatro apartados.
 
@@ -197,50 +194,67 @@ El modelo de chat de Ollama recibe en tu ordenador el título, la empresa y la d
 
 Cada apartado lleva de uno a cinco puntos de hasta 400 caracteres. Ollama devuelve JSON con un esquema cerrado. La respuesta se rechaza si tiene claves de más o de menos, puntos vacíos, correos o URLs, o incumple el formato o los límites. Las instrucciones piden que la hoja omita nombres de personas y se dirija a ti.
 
-Si la hoja falla al marcar una oferta, quedan guardados el marcado y el alta en el seguimiento. La celda indica `invalid_config` si la configuración del generador no es válida, `ollama_unavailable` si Ollama no responde, `model_not_found` si falta el modelo e `invalid_response` si su respuesta no es válida. También indica si falta la oferta (`application_brief.linkedin_id.offer_not_in_memory`), si falla la memoria (`memory_failed`) o si falta el perfil o no se puede leer (`not_found` o `unreadable`). Los fallos técnicos salen con un mensaje genérico.
+Si la hoja falla al marcar una oferta, quedan guardados el marcado y el alta en el seguimiento. El resultado debajo del botón indica `invalid_config` si la configuración del generador no es válida, `ollama_unavailable` si Ollama no responde, `model_not_found` si falta el modelo o `invalid_response` si su respuesta no es válida. También indica si faltan los datos de la oferta en la memoria (`application_brief.linkedin_id.offer_not_in_memory`), si falla la memoria (`memory_failed`) o si falta el perfil o no se puede leer (`not_found` o `unreadable`). Los fallos técnicos salen con un mensaje genérico.
 
-La hoja vive en `data/offer-state.sqlite`, en `("application_briefs",)`, con el ID de LinkedIn como clave. El almacén guarda la fecha de generación en UTC y los cuatro apartados. La celda añade el título, la empresa y el enlace del seguimiento. Para borrar las hojas, borra el fichero como explica la [lista diaria](#lista-diaria). Se borran también el estado de las ofertas y el seguimiento.
+La hoja vive en `data/offer-state.sqlite`, en `("application_briefs",)`, con el ID de LinkedIn como clave. El almacén guarda la fecha de generación en UTC y los cuatro apartados. La vista añade el título, la empresa y el enlace del seguimiento si la oferta está allí, o los de la memoria semántica si aún no está en seguimiento. Para borrar las hojas, borra el fichero como explica la [lista diaria](#lista-diaria). Se borran también el estado de las ofertas y el seguimiento.
 
-## Notebook
+## Notebooks
 
-La lista diaria se usa desde el notebook `notebooks/daily_shortlist.ipynb`. Antes de abrirlo, haz el [primer login](#sesión-de-linkedin), arranca Ollama con sus dos modelos y deja `profile.md` y `criteria.yaml` en la raíz del repositorio. Ábrelo desde la raíz:
-
-```sh
-uv run jupyter lab notebooks/daily_shortlist.ipynb
-```
-
-Las celdas de código van en este orden:
-
-1. Imports: solo de `job_helper.composition`.
-2. Comprobación de requisitos: lleva el directorio de trabajo a la raíz del repositorio y dice si falta `profile.md`, `criteria.yaml`, Ollama o alguno de los dos modelos. Lánzala antes que las demás, porque las rutas de datos son relativas a esa raíz.
-3. Lista diaria: abre Chrome con la sesión de LinkedIn, ejecuta la [lista diaria](#lista-diaria) y la muestra. Si una señal de freno para la ejecución, deja Chrome abierto en esa página (ver [Freno de emergencia y log](#freno-de-emergencia-y-log)); con cualquier otro final, lo cierra.
-4. Marcar como rechazada: escribe el ID de LinkedIn de la oferta en `linkedin_id` y lanza la celda.
-5. Marcar como solicitada: escribe el ID, lanza la celda y espera la confirmación del marcado y de la hoja.
-6. Olvidar las ofertas antiguas de la [memoria semántica](#memoria-semántica): dice cuántas olvidó.
-7. Actualizar una solicitud con un mensaje: escribe el ID en `linkedin_id`, lanza la celda y pega el correo o la nota cuando lo pida (ver [Seguimiento de las solicitudes](#seguimiento-de-las-solicitudes)).
-8. Tablero del seguimiento, en HTML.
-9. Hoja de preparación, en HTML. Escribe el ID en `linkedin_id` y lanza la celda.
-
-Las celdas de marcado, actualización y hoja traen `linkedin_id = ""` y devuelven `invalid_offer_id` hasta que escribes un ID válido. La de actualizar pide el mensaje después de validar el ID. Lanza las celdas a mano, una a una: cada lista diaria empieza cuando ejecutas su celda.
-
-Cada oferta de la lista muestra su posición, el título, la empresa, la ubicación si la hay, la URL, las seis subpuntuaciones con su nombre, el total y, si las hay, sus señales: `verified_page`, `employee_count` como rango mín-máx, `company_age` con el año de fundación, `staffing_agency_or_consultancy` y `repost`. Sin ofertas por encima del umbral, la celda lo dice.
-
-Cuando algo falla, el error sustituye a la salida de la celda: el estado de los requisitos, la lista, la confirmación del marcado, el número de ofertas olvidadas, la etapa de la solicitud, el tablero o la hoja. Si solo falla la preparación de la hoja al marcar, la confirmación del marcado sigue visible. Los errores propios de job-helper salen con su código o su motivo y su mensaje. Un error técnico sale con un texto genérico.
-
-Las salidas de las celdas llevan tus ofertas, tus solicitudes, sus IDs y los apartados de tus hojas. Límpialas antes de un commit, desde JupyterLab con «Edit > Clear Outputs of All Cells» y guardando, o desde la raíz:
+Haz el [primer login](#sesión-de-linkedin), arranca Ollama con sus dos modelos y deja `profile.md` y `criteria.yaml` en la raíz del repositorio. Desde esa raíz, inicia JupyterLab.
 
 ```sh
-uv run jupyter nbconvert --clear-output --inplace notebooks/daily_shortlist.ipynb
+uv run jupyter lab
 ```
 
-`uv run pytest` falla si el notebook se guarda con salidas.
+Abre el fichero del flujo que quieras usar en el explorador de JupyterLab.
+
+- `notebooks/daily_shortlist.ipynb`. Pulsa «Buscar ofertas» para ejecutar la [lista diaria](#lista-diaria). El desplegable muestra el título y la empresa de las ofertas de la última búsqueda correcta. Una búsqueda correcta lo sustituye, incluso si devuelve una lista vacía. Si falla la búsqueda, aparece el error y las últimas ofertas siguen disponibles en el desplegable. Elige una y pulsa «Rechazar» o «Marcar como solicitada». El botón «Olvidar ofertas antiguas» muestra cuántas ofertas se han retirado de la [memoria semántica](#memoria-semántica).
+- `notebooks/applications.ipynb`. Consulta el tablero y el resumen semanal. Usa «Actualizar etapa» para enviar un correo o una nota sobre la solicitud elegida. [Seguimiento de las solicitudes](#seguimiento-de-las-solicitudes)
+- `notebooks/prepare_application.ipynb`. Elige una oferta y pulsa «Ver hoja de preparación». [Hoja de preparación](#hoja-de-preparación)
+
+Ejecuta las tres celdas de cada notebook en orden. La primera importa de `job_helper.composition`. La segunda sitúa el kernel en la raíz y comprueba el perfil, los criterios, Ollama y sus dos modelos. Corrige cualquier requisito ausente antes de ejecutar la tercera, que muestra la interfaz.
+
+Al alternar entre notebooks, elige el mismo kernel en ejecución en el selector de kernel de JupyterLab. Qdrant local bloquea su carpeta mientras el proceso la tiene abierta. Si prefieres usar otro kernel, apaga el anterior desde el menú «Kernel» antes de ejecutar el siguiente notebook.
+
+Cada oferta de la lista muestra su posición, el título, la empresa, la ubicación si la hay, la URL, las seis subpuntuaciones con su nombre, el total y las señales disponibles (`verified_page`, `employee_count` como rango mín-máx, `company_age` con el año de fundación, `staffing_agency_or_consultancy` y `repost`). Si ninguna oferta alcanza el umbral, la salida de la búsqueda lo indica.
+
+Los resultados y los errores de cada acción aparecen debajo de su botón. El botón se desactiva mientras la acción está en curso y vuelve a estar disponible al terminar. Si falla la hoja al marcar una oferta, la confirmación del marcado sigue visible junto al error.
+
+### Guardar los notebooks limpios
+
+En JupyterLab, abre «Settings → Settings Editor → Jupyter Widgets» y deja desactivada la opción «Save Jupyter widget state in notebooks» (`saveState: false`, el valor por defecto).
+
+Guarda y cierra los notebooks antes de limpiarlos para que el autoguardado no sobrescriba el resultado. Ejecuta este bloque desde la raíz antes de compartir los ficheros o incluirlos en un commit. Borra las salidas, los recuentos de ejecución y el estado de widgets ya guardado en los metadatos del notebook o de sus celdas.
+
+```sh
+uv run python - <<'PY'
+import json
+from pathlib import Path
+
+for name in ("daily_shortlist", "applications", "prepare_application"):
+    path = Path("notebooks") / f"{name}.ipynb"
+    notebook = json.loads(path.read_text(encoding="utf-8"))
+    notebook["metadata"].pop("widgets", None)
+    for cell in notebook["cells"]:
+        cell["metadata"].pop("widgets", None)
+        if cell["cell_type"] == "code":
+            cell["outputs"] = []
+            cell["execution_count"] = None
+    path.write_text(
+        json.dumps(notebook, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8",
+    )
+PY
+```
+
+`uv run pytest tests/test_notebook.py` comprueba que los tres ficheros están limpios.
 
 ## Comprobaciones
 
 - Tests: `uv run pytest`. Los de `tests/infrastructure/browser/test_linkedin_search_dom.py` abren Google Chrome sin ventana con HTML local, sin LinkedIn: necesitan Chrome instalado, no `playwright install`.
 - Linter: `uv run ruff check`
 - Formato: `uv run ruff format --check` lo comprueba y `uv run ruff format` lo aplica.
-- Fronteras: `uv run lint-imports`, con los cinco contratos de `[tool.importlinter]` de `pyproject.toml`, el de las capas, el que deja PyYAML solo en los submódulos de `infrastructure/storage/`, el que deja Playwright solo en los submódulos de `infrastructure/browser/`, el que deja LangGraph solo en los submódulos de `infrastructure/` y el que deja Mem0 y Ollama solo en los submódulos de `infrastructure/ai/`, y dos pruebas que corren con `uv run pytest`: la de los imports del dominio y la del notebook, que solo puede importar `job_helper.composition` del paquete. Los cinco contratos y las pruebas se explican en [Verificación de fronteras](docs/ARCHITECTURE.md#verificación-de-fronteras).
+- `uv run lint-imports` ejecuta los siete contratos de `pyproject.toml`. `uv run pytest` comprueba además los imports del dominio y que los tres notebooks solo importen `job_helper.composition`. [Verificación de fronteras](docs/ARCHITECTURE.md#verificación-de-fronteras)
 - Lock al día con `pyproject.toml`: `uv lock --check`
 
 ## Licencia
