@@ -28,6 +28,8 @@ _VOID_TAGS = frozenset(
 )
 _SKIPPED_TAGS = frozenset({"script", "style"})
 _VISIBLE_TEXTS = 3
+_VERIFIED_SUFFIX = " (Verified job)"
+_CARD_KEY = re.compile(rf"^{re.escape(JOB_CARD_KEY_PREFIX)}(\d+)$")
 
 _MODALITY_SUFFIX = re.compile(
     r"\s*\((remote|hybrid|on-site|en remoto|híbrido|presencial)\)\s*$",
@@ -51,8 +53,9 @@ class _CardCollector(HTMLParser):
         self._hidden_levels = 0
         self._card_depth: int | None = None
         self._texts: list[str] | None = None
+        self._key: str | None = None
         self._href: str | None = None
-        self.cards: list[tuple[str | None, list[str]]] = []
+        self.cards: list[tuple[str | None, str | None, list[str]]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in _VOID_TAGS:
@@ -69,11 +72,11 @@ class _CardCollector(HTMLParser):
         if (
             self._card_depth is None
             and tag == "div"
-            and attributes.get("role") == "button"
             and (attributes.get("componentkey") or "").startswith(JOB_CARD_KEY_PREFIX)
         ):
             self._card_depth = len(self._stack)
             self._texts = []
+            self._key = attributes["componentkey"]
             self._href = None
         if (
             tag == "a"
@@ -117,9 +120,10 @@ class _CardCollector(HTMLParser):
     def _close_card_if_open(self) -> None:
         if self._card_depth is not None and len(self._stack) < self._card_depth:
             if self._texts is not None:
-                self.cards.append((self._href, self._texts))
+                self.cards.append((self._key, self._href, self._texts))
             self._card_depth = None
             self._texts = None
+            self._key = None
 
 
 def parse_job_cards(html: str) -> tuple[JobOffer, ...]:
@@ -128,19 +132,22 @@ def parse_job_cards(html: str) -> tuple[JobOffer, ...]:
     collector.close()
     offers = [
         offer
-        for href, texts in collector.cards
-        if (offer := _to_offer(href, texts)) is not None
+        for key, href, texts in collector.cards
+        if (offer := _to_offer(key, href, texts)) is not None
     ]
     return deduplicate_offers(offers, frozenset())
 
 
-def _to_offer(href: str | None, texts: list[str]) -> JobOffer | None:
-    if href is None:
+def _to_offer(key: str | None, href: str | None, texts: list[str]) -> JobOffer | None:
+    key_match = _CARD_KEY.match(key or "")
+    if key_match is None:
         return None
-    linkedin_id = re.split(r"[/?#]", href.split(JOB_LINK_MARK, 1)[1], maxsplit=1)[0]
-    if not linkedin_id:
-        return None
-    title = texts[0] if len(texts) > 0 else ""
+    linkedin_id = key_match.group(1)
+    if href is not None:
+        link_id = re.split(r"[/?#]", href.split(JOB_LINK_MARK, 1)[1], maxsplit=1)[0]
+        if link_id != linkedin_id:
+            return None
+    title = texts[0].removesuffix(_VERIFIED_SUFFIX) if len(texts) > 0 else ""
     company = texts[1] if len(texts) > 1 else ""
     location: str | None = None
     modality = Modality.UNKNOWN
