@@ -9,10 +9,11 @@ from job_helper.domain.job_offer import Modality
 from job_helper.infrastructure.browser import linkedin_search
 from job_helper.infrastructure.browser.job_cards import JOB_CARD_KEY_PREFIX
 from job_helper.infrastructure.browser.linkedin_search import (
-    GEO_IDS,
     JOBS_URL,
+    VERIFIED_LOCATIONS,
     LinkedInJobSearch,
     LinkedInSearchError,
+    VerifiedLocation,
 )
 
 RESULTS_URL = "https://www.linkedin.com/jobs/search-results/"
@@ -64,9 +65,15 @@ class FakeLocator:
         self._page.show_results_pattern = name
         return FakeLocator(self._page, SHOW_RESULTS)
 
+    def locator(self, selector):
+        assert self._name == "card"
+        self._page.selectors.append(selector)
+        assert selector == '[role="button"]'
+        return FakeLocator(self._page, "inner")
+
     async def wait_for(self, *, state, timeout):
         self._page.events.append(("wait_for", self._name, state))
-        if self._name in self._page.absent:
+        if self._name in self._page.absent or self._name == "no_card":
             raise PlaywrightTimeoutError(self._name)
 
     async def click(self):
@@ -85,8 +92,8 @@ class FakeLocator:
     async def count(self):
         if self._name == "options":
             return len(self._page.option_hrefs)
-        if self._name == "candidates":
-            return len(self._page.card_keys)
+        if self._name == "inner":
+            return self._page.inner_buttons
         if self._name == "scroll_cards":
             return 1 if self._page.scroll_cards else 0
         if self._name == "counter":
@@ -96,13 +103,15 @@ class FakeLocator:
     async def get_attribute(self, attribute):
         if self._name == "options":
             return self._page.option_hrefs[self._index]
-        if self._name == "candidates":
-            return self._page.card_keys[self._index]
+        if self._name == "card" and attribute == "role":
+            return self._page.card_role
         if self._name == RADIO:
             return self._page.radio_id
         raise AssertionError(attribute)
 
     async def inner_text(self):
+        if self._name == "options":
+            return self._page.option_texts[self._index]
         return f"  {self._page.state}  "
 
     async def scroll_into_view_if_needed(self):
@@ -111,6 +120,8 @@ class FakeLocator:
     async def bounding_box(self):
         if self._page.no_box:
             return None
+        if self._name == "inner":
+            return {"x": 200, "y": 300, "width": 20, "height": 10}
         return {"x": 10, "y": 100 * self._index, "width": 100, "height": 40}
 
 
@@ -145,7 +156,10 @@ class FakePage:
         *,
         absent=(),
         option_hrefs=(),
+        option_texts=(),
         card_keys=(),
+        card_role="button",
+        inner_buttons=1,
         states=("10 resultados",),
         results_load=True,
         url_matches=True,
@@ -158,7 +172,10 @@ class FakePage:
     ):
         self.absent = set(absent)
         self.option_hrefs = list(option_hrefs)
+        self.option_texts = list(option_texts)
         self.card_keys = list(card_keys)
+        self.card_role = card_role
+        self.inner_buttons = inner_buttons
         self._states = list(states)
         self.results_load = results_load
         self.url_matches = url_matches
@@ -204,10 +221,9 @@ class FakePage:
             return FakeLocator(self, RADIO_LABEL)
         if selector == "label":
             return FakeLocator(self, "label")
-        if selector.startswith(
-            f'div[role="button"][componentkey^="{JOB_CARD_KEY_PREFIX}'
-        ):
-            return FakeLocator(self, "candidates")
+        if selector.startswith('div[componentkey="'):
+            key = selector.removeprefix('div[componentkey="').removesuffix('"]')
+            return FakeLocator(self, "card" if key in self.card_keys else "no_card")
         raise AssertionError(f"unexpected selector: {selector}")
 
     def get_by_text(self, pattern):
@@ -349,13 +365,28 @@ def test_check_locations_accepts_the_five_mapped_locations():
         ["Unión Europea", "España", "Polonia", "Madrid", "Madrid y alrededores"]
     )
 
-    assert GEO_IDS == {
-        "Unión Europea": "91000000",
-        "España": "105646813",
-        "Polonia": "105072130",
-        "Madrid": "100994331",
-        "Madrid y alrededores": "90009790",
+    assert VERIFIED_LOCATIONS == {
+        "Unión Europea": VerifiedLocation(
+            "91000000", ("Unión Europea", "European Union")
+        ),
+        "España": VerifiedLocation("105646813", ("España", "Spain")),
+        "Polonia": VerifiedLocation("105072130", ("Polonia", "Poland")),
+        "Madrid": VerifiedLocation("100994331", ("Madrid",)),
+        "Madrid y alrededores": VerifiedLocation(
+            "90009790", ("Madrid y alrededores", "Greater Madrid Metropolitan Area")
+        ),
     }
+
+
+def test_location_options_are_only_the_suggestions_inside_the_list():
+    assert linkedin_search.LOCATION_LIST == (
+        '[componentkey="semanticSearchBoxLocationList"]'
+    )
+    assert linkedin_search.LOCATION_OPTION.startswith(linkedin_search.LOCATION_LIST)
+    assert (
+        'a[data-view-name="job-search-location-tyah-result"]'
+        in linkedin_search.LOCATION_OPTION
+    )
 
 
 def test_check_locations_rejects_a_location_outside_the_map():
@@ -383,7 +414,12 @@ def test_pick_location_with_unknown_location_fails_without_touching_the_page():
 
 def test_location_is_typed_and_the_option_with_the_map_geo_id_is_clicked():
     page = FakePage(
-        option_hrefs=[geo_href("999"), geo_href(GEO_IDS["España"]), geo_href("1")]
+        option_hrefs=[
+            geo_href("999"),
+            geo_href(VERIFIED_LOCATIONS["España"].geo_id),
+            geo_href("1"),
+        ],
+        option_texts=["Otra", "Texto distinto", "Otra más"],
     )
     search, _ = build(page)
 
@@ -402,9 +438,45 @@ def test_location_is_typed_and_the_option_with_the_map_geo_id_is_clicked():
     assert ("goto", JOBS_URL) not in page.events
 
 
-def test_location_option_is_the_first_whose_geo_id_matches():
+def test_location_option_is_the_first_with_an_exact_map_name():
     page = FakePage(
-        option_hrefs=[geo_href("1"), geo_href("90009790"), geo_href("90009790")]
+        option_hrefs=["/a", "/b", "/c"],
+        option_texts=[
+            "Spain",
+            "Greater Córdoba, Spain Area",
+            "Port of Spain, Trinidad and Tobago",
+        ],
+    )
+    search, _ = build(page)
+
+    run(search.pick_location("España", plan("e")))
+
+    assert clicks(page) == [LOCATION_TRIGGER, LOCATION_BOX, "options"]
+    assert ("click", "options", 0) in page.events
+
+
+def test_location_option_names_ignore_extra_whitespace_and_never_match_partially():
+    page = FakePage(
+        option_hrefs=["/a", "/b", "/c"],
+        option_texts=[
+            "Port of Spain, Trinidad and Tobago",
+            "Greater Córdoba, Spain Area",
+            "  Spain \n ",
+        ],
+    )
+    search, _ = build(page)
+
+    run(search.pick_location("España", plan("e")))
+
+    assert [e for e in page.events if e[0] == "click" and e[1] == "options"] == [
+        ("click", "options", 2)
+    ]
+
+
+def test_location_option_is_the_first_whose_name_or_geo_id_matches():
+    page = FakePage(
+        option_hrefs=[geo_href("1"), geo_href("90009790"), geo_href("90009790")],
+        option_texts=["x", "y", "Greater Madrid Metropolitan Area"],
     )
     search, _ = build(page)
 
@@ -414,9 +486,42 @@ def test_location_option_is_the_first_whose_geo_id_matches():
     assert ("click", "options", 2) not in page.events
 
 
+def test_location_waits_for_the_url_to_carry_the_map_geo_id_after_the_click():
+    page = FakePage(option_hrefs=["/a"], option_texts=["Spain"])
+    search, _ = build(page)
+
+    run(search.pick_location("España", plan("e")))
+
+    names = [e[0] for e in page.events]
+    assert names.index("click") < names.index("wait_for_url")
+    assert [e for e in page.events if e[0] == "wait_for_url"] == [("wait_for_url",)]
+    assert page.predicate(
+        "https://www.linkedin.com/jobs/search-results/?geoId=105646813"
+    )
+    assert page.predicate(RESULTS_URL + "?keywords=x&geoId=105646813&f=1")
+    assert not page.predicate(RESULTS_URL + "?geoId=90009790")
+    assert not page.predicate(RESULTS_URL + "?keywords=x")
+    assert not page.predicate(JOBS_URL)
+    assert [e for e in page.events if e[0] == "goto"] == []
+
+
+def test_location_url_without_geo_id_fails_with_location_mismatch():
+    page = FakePage(option_hrefs=["/a"], option_texts=["Spain"], url_matches=False)
+    search, _ = build(page)
+
+    with pytest.raises(LinkedInSearchError) as info:
+        run(search.pick_location("España", plan("e")))
+
+    assert info.value.reason == "location_mismatch"
+    assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
+    assert "Spain" not in str(info.value)
+    assert [e for e in page.events if e[0] == "goto"] == []
+
+
 def test_location_without_matching_geo_id_fails_without_clicking():
     page = FakePage(
-        option_hrefs=[geo_href("1"), geo_href("2"), "/jobs/search-results/?x=1"]
+        option_hrefs=[geo_href("1"), geo_href("2"), "/jobs/search-results/?x=1"],
+        option_texts=["Spain, Area", "Port of Spain", "Madrid"],
     )
     search, _ = build(page)
 
@@ -425,6 +530,21 @@ def test_location_without_matching_geo_id_fails_without_clicking():
 
     assert info.value.reason == "location_mismatch"
     assert ("click", "options", 0) not in page.events
+    assert clicks(page) == [LOCATION_TRIGGER, LOCATION_BOX]
+    assert ("wait_for_url",) not in page.events
+
+
+def test_location_option_with_another_geo_id_is_not_chosen():
+    page = FakePage(
+        option_hrefs=[geo_href("90009790"), geo_href("91000000")],
+        option_texts=["Algo", "Otra cosa"],
+    )
+    search, _ = build(page)
+
+    with pytest.raises(LinkedInSearchError) as info:
+        run(search.pick_location("España", plan("e")))
+
+    assert info.value.reason == "location_mismatch"
     assert clicks(page) == [LOCATION_TRIGGER, LOCATION_BOX]
 
 
@@ -437,6 +557,7 @@ def test_missing_location_options_fail_with_location_mismatch():
 
     assert info.value.reason == "location_mismatch"
     assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
+    assert clicks(page) == [LOCATION_TRIGGER, LOCATION_BOX]
 
 
 @pytest.mark.parametrize("missing", [LOCATION_TRIGGER, LOCATION_BOX])
@@ -624,6 +745,12 @@ def test_scroll_wheel_steps_with_pauses_between_over_the_first_card():
         ("wheel", 0, linkedin_search.SCROLL_STEP_PIXELS),
     ]
     assert waits == [0.4, 0.9]
+    assert page.selectors == [linkedin_search.JOB_CARD]
+
+
+def test_scroll_card_selector_matches_the_card_key_without_looking_at_role():
+    assert linkedin_search.JOB_CARD == f'div[componentkey^="{JOB_CARD_KEY_PREFIX}"]'
+    assert "role" not in linkedin_search.JOB_CARD
 
 
 def test_scroll_without_cards_skips_mouse_move():
@@ -640,7 +767,8 @@ def test_scroll_without_cards_skips_mouse_move():
 
 def test_no_url_with_parameters_is_ever_opened():
     page = FakePage(
-        option_hrefs=[geo_href(GEO_IDS["España"])],
+        option_hrefs=[geo_href(VERIFIED_LOCATIONS["España"].geo_id)],
+        option_texts=["Spain"],
         card_keys=[f"{JOB_CARD_KEY_PREFIX}1"],
     )
     search, _ = build(page)
@@ -715,8 +843,23 @@ def test_open_offer_clicks_the_exact_card_without_goto():
         "wait_for_url",
         "wait_for",
     ]
+    assert page.selectors[0] == f'div[componentkey="{JOB_CARD_KEY_PREFIX}1234"]'
+    assert '[role="button"]' not in page.selectors
     assert ("mouse_click", 60.0, 20.0) in page.events
     assert ("wait_for", DESCRIPTION, "visible") in page.events
+
+
+def test_open_offer_clicks_the_inner_role_button():
+    page = FakePage(card_keys=cards("1234"), card_role=None)
+    search, _ = build(page)
+
+    run(search.open_offer("1234"))
+
+    assert page.selectors[1] == '[role="button"]'
+    assert ("mouse_click", 210.0, 305.0) in page.events
+    assert ("mouse_click", 60.0, 20.0) not in page.events
+    assert [e for e in page.events if e[0] == "scroll_into_view"]
+    assert "goto" not in [e[0] for e in page.events]
 
 
 def test_open_offer_waits_for_a_url_that_names_the_offer():
@@ -752,8 +895,8 @@ def test_open_offer_matches_the_exact_id():
 
     run(search.open_offer("123"))
 
-    assert ("mouse_click", 60.0, 220.0) in page.events
-    assert ("scroll_into_view", 2) in page.events
+    assert page.selectors[0] == f'div[componentkey="{JOB_CARD_KEY_PREFIX}123"]'
+    assert ("mouse_click", 60.0, 20.0) in page.events
 
     page = FakePage(card_keys=cards("12345", "1234", "4123"))
     search, _ = build(page)
@@ -764,7 +907,7 @@ def test_open_offer_matches_the_exact_id():
 
 
 def test_missing_card_fails_with_offer_card_not_found():
-    page = FakePage(card_keys=cards("1234"), absent={"candidates"})
+    page = FakePage(card_keys=cards("1234"), absent={"card"})
     search, _ = build(page)
 
     with pytest.raises(LinkedInSearchError) as info:
@@ -772,6 +915,17 @@ def test_missing_card_fails_with_offer_card_not_found():
 
     assert info.value.reason == "offer_card_not_found"
     assert isinstance(info.value.__cause__, PlaywrightTimeoutError)
+    assert not [e for e in page.events if e[0] in {"mouse_click", "goto"}]
+
+
+def test_card_without_role_button_fails_with_offer_card_not_found():
+    page = FakePage(card_keys=cards("1234"), card_role=None, inner_buttons=0)
+    search, _ = build(page)
+
+    with pytest.raises(LinkedInSearchError) as info:
+        run(search.open_offer("1234"))
+
+    assert info.value.reason == "offer_card_not_found"
     assert not [e for e in page.events if e[0] in {"mouse_click", "goto"}]
 
 
@@ -822,7 +976,7 @@ def test_removed_reasons_are_not_defined():
 
 
 def test_errors_do_not_carry_id_or_url():
-    page = FakePage(card_keys=cards("98765"), absent={"candidates"})
+    page = FakePage(card_keys=cards("98765"), absent={"card"})
     search, _ = build(page)
     with pytest.raises(LinkedInSearchError) as info:
         run(search.open_offer("98765"))

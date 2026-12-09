@@ -1,5 +1,6 @@
 import re
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
@@ -27,14 +28,23 @@ RESULTS_PATH_PREFIX = "/jobs/search-results"
 # Alias para que composition.py tipe la página sin importar Playwright.
 BrowserPage = Page
 
+
+@dataclass(frozen=True)
+class VerifiedLocation:
+    geo_id: str
+    names: tuple[str, ...]
+
+
 # Ubicaciones verificadas a mano. Solo validan la opción que LinkedIn sugiere:
 # nunca sirven para construir una URL.
-GEO_IDS: Mapping[str, str] = {
-    "Unión Europea": "91000000",
-    "España": "105646813",
-    "Polonia": "105072130",
-    "Madrid": "100994331",
-    "Madrid y alrededores": "90009790",
+VERIFIED_LOCATIONS: Mapping[str, VerifiedLocation] = {
+    "Unión Europea": VerifiedLocation("91000000", ("Unión Europea", "European Union")),
+    "España": VerifiedLocation("105646813", ("España", "Spain")),
+    "Polonia": VerifiedLocation("105072130", ("Polonia", "Poland")),
+    "Madrid": VerifiedLocation("100994331", ("Madrid",)),
+    "Madrid y alrededores": VerifiedLocation(
+        "90009790", ("Madrid y alrededores", "Greater Madrid Metropolitan Area")
+    ),
 }
 
 SEARCH_BOX = (
@@ -43,7 +53,8 @@ SEARCH_BOX = (
 )
 LOCATION_TRIGGER = '[role="button"][aria-label^="Ubicación "], [role="button"][aria-label^="Location "]'
 LOCATION_BOX = '[componentkey="LocationTypeahead_TextEditor"][role="textbox"]'
-LOCATION_OPTION = 'a[href*="geoId="]'
+LOCATION_LIST = '[componentkey="semanticSearchBoxLocationList"]'
+LOCATION_OPTION = f'{LOCATION_LIST} a[data-view-name="job-search-location-tyah-result"]'
 ALL_FILTERS_BUTTON = 'button[componentkey="SearchResults_AllFiltersButton"]'
 LAST_24_HOURS_RADIO = (
     'aside input[type="radio"][aria-label="Últimas 24 horas"], '
@@ -56,7 +67,7 @@ RESULTS_COUNTER = 'div[componentkey="searchResultsHeaderComponent"]'
 UPDATING_NOTICE = re.compile(
     r"Actualizando tu búsqueda|Updating your search", re.IGNORECASE
 )
-JOB_CARD = f'div[role="button"][componentkey^="{JOB_CARD_KEY_PREFIX}"]'
+JOB_CARD = f'div[componentkey^="{JOB_CARD_KEY_PREFIX}"]'
 DESCRIPTION_BOX = f'[data-testid="{DESCRIPTION_BOX_TESTID}"]'
 
 BOX_TIMEOUT_MS = 10_000
@@ -123,7 +134,7 @@ class LinkedInJobSearch:
         return await read_emergency_signal(self._page)
 
     def check_locations(self, locations: Sequence[str]) -> None:
-        if any(location not in GEO_IDS for location in locations):
+        if any(location not in VERIFIED_LOCATIONS for location in locations):
             raise LinkedInSearchError(reason="unknown_location")
 
     async def type_query(self, plan: Sequence[Keystroke]) -> None:
@@ -141,9 +152,10 @@ class LinkedInJobSearch:
         await self._wait_until_stable()
 
     async def pick_location(self, location: str, plan: Sequence[Keystroke]) -> None:
-        geo_id = GEO_IDS.get(location)
-        if geo_id is None:
+        verified = VERIFIED_LOCATIONS.get(location)
+        if verified is None:
             raise LinkedInSearchError(reason="unknown_location")
+        geo_id = verified.geo_id
         trigger = self._page.locator(LOCATION_TRIGGER).first
         await self._wait_visible(trigger, "location_filter_not_found", BOX_TIMEOUT_MS)
         await trigger.click()
@@ -157,8 +169,17 @@ class LinkedInJobSearch:
         await self._wait_visible(options.first, "location_mismatch", BOX_TIMEOUT_MS)
         for index in range(await options.count()):
             option = options.nth(index)
-            if _geo_id(await option.get_attribute("href")) == geo_id:
+            text = " ".join((await option.inner_text()).split())
+            href = await option.get_attribute("href")
+            if text in verified.names or _geo_id(href) == geo_id:
                 await option.click()
+                try:
+                    await self._page.wait_for_url(
+                        lambda url: _geo_id(url) == geo_id,
+                        timeout=RESULTS_TIMEOUT_MS,
+                    )
+                except PlaywrightTimeoutError as error:
+                    raise LinkedInSearchError(reason="location_mismatch") from error
                 await self._wait_until_stable()
                 return
         raise LinkedInSearchError(reason="location_mismatch")
@@ -219,18 +240,16 @@ class LinkedInJobSearch:
         return parse_job_cards(await self._page.content())
 
     async def open_offer(self, linkedin_id: str) -> None:
-        prefix = f"{JOB_CARD_KEY_PREFIX}{linkedin_id}"
-        candidates = self._page.locator(
-            f'div[role="button"][componentkey^="{_css_escape(prefix)}"]'
-        )
-        await self._wait_visible(
-            candidates.first, "offer_card_not_found", BOX_TIMEOUT_MS
-        )
-        card = await _exact_card(candidates, prefix)
-        if card is None:
-            raise LinkedInSearchError(reason="offer_card_not_found")
-        await card.scroll_into_view_if_needed()
-        box = await card.bounding_box()
+        key = f"{JOB_CARD_KEY_PREFIX}{linkedin_id}"
+        card = self._page.locator(f'div[componentkey="{_css_escape(key)}"]').first
+        await self._wait_visible(card, "offer_card_not_found", BOX_TIMEOUT_MS)
+        target = card
+        if await card.get_attribute("role") != "button":
+            target = card.locator('[role="button"]').first
+            if not await target.count():
+                raise LinkedInSearchError(reason="offer_card_not_found")
+        await target.scroll_into_view_if_needed()
+        box = await target.bounding_box()
         if box is None:
             raise LinkedInSearchError(reason="offer_card_not_found")
         await self._page.mouse.click(
@@ -298,15 +317,6 @@ def _geo_id(href: str | None) -> str | None:
 
 def _css_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
-
-
-async def _exact_card(candidates: Locator, prefix: str) -> Locator | None:
-    exact = re.compile(rf"^{re.escape(prefix)}(?:\D.*)?$")
-    for index in range(await candidates.count()):
-        card = candidates.nth(index)
-        if exact.match(await card.get_attribute("componentkey") or ""):
-            return card
-    return None
 
 
 def _names_offer(url: str, linkedin_id: str) -> bool:

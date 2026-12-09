@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from playwright.async_api import async_playwright
 
+from job_helper.domain.human_typing import Keystroke
 from job_helper.infrastructure.browser import linkedin_search
 from job_helper.infrastructure.browser.linkedin_search import (
     LinkedInJobSearch,
@@ -183,3 +184,225 @@ def test_inexact_labels_are_never_chosen(monkeypatch, label):
     error, _, _ = run_filter(monkeypatch, page_html(aside))
 
     assert error.reason == "date_filter_not_found"
+
+
+TEST_URL = "https://pruebas.invalid/jobs/"
+SPAIN_ID = "105646813"
+LOCATION_PAGE = (
+    "<body>"
+    f"{COUNTER}"
+    '<div role="button" aria-label="Location Anywhere" '
+    'style="width:100px;height:20px">Location</div>'
+    '<div componentkey="LocationTypeahead_TextEditor" role="textbox" '
+    'contenteditable="true" style="width:100px;height:20px"></div>'
+    "{OUTSIDE}"
+    '<div componentkey="semanticSearchBoxLocationList">{OPTIONS}</div>'
+    "<script>window.clicks=[];"
+    "document.addEventListener('click',e=>{"
+    "const a=e.target.closest('a');"
+    "if(!a)return;"
+    "window.clicks.push(a.textContent.trim());"
+    "e.preventDefault();"
+    "const id=a.dataset.pushGeo;"
+    "if(id)history.pushState({},'','/jobs/search-results/?geoId='+id);"
+    "},true);</script></body>"
+)
+
+
+def option(text, href="/jobs/search-results/?origin=X", push=None):
+    pushed = f' data-push-geo="{push}"' if push else ""
+    return (
+        f'<a data-view-name="job-search-location-tyah-result" href="{href}"{pushed} '
+        f'style="display:block;width:200px;height:20px">{text}</a>'
+    )
+
+
+def geo_links(geo_id):
+    return (
+        f'<a href="/jobs/search-results/?geoId={geo_id}" '
+        'style="display:block;width:100px;height:20px">Pill</a>'
+        f'<a data-view-name="other" href="/jobs/search-results/?geoId={geo_id}" '
+        'style="display:block;width:100px;height:20px">Logo</a>'
+    )
+
+
+def run_location(monkeypatch, location, options, outside="", with_list=True):
+    monkeypatch.setattr(linkedin_search, "BOX_TIMEOUT_MS", 300)
+    monkeypatch.setattr(linkedin_search, "RESULTS_TIMEOUT_MS", 300)
+    html = LOCATION_PAGE.replace("{OUTSIDE}", outside).replace("{OPTIONS}", options)
+    if not with_list:
+        html = html.replace("semanticSearchBoxLocationList", "otherList")
+
+    async def scenario():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chrome", headless=True)
+            try:
+                page = await browser.new_page()
+                await page.route(
+                    "https://pruebas.invalid/**",
+                    lambda route: route.fulfill(body=html, content_type="text/html"),
+                )
+                await page.goto(TEST_URL)
+                search = LinkedInJobSearch(page, wait=lambda seconds: None)
+                error = None
+                try:
+                    await search.pick_location(
+                        location, [Keystroke("e", 0.0), Keystroke("s", 0.0)]
+                    )
+                except LinkedInSearchError as exc:
+                    error = exc
+                clicks = await page.evaluate("window.clicks")
+                return error, clicks, page.url
+            finally:
+                await browser.close()
+
+    return asyncio.run(scenario())
+
+
+def test_location_picks_spain_from_the_list_not_geo_links_outside(monkeypatch):
+    options = (
+        option("Spain", push=SPAIN_ID)
+        + option("Greater Córdoba, Spain Area")
+        + option("Port of Spain, Trinidad and Tobago")
+    )
+
+    error, clicks, url = run_location(
+        monkeypatch, "España", options, outside=geo_links(SPAIN_ID)
+    )
+
+    assert error is None
+    assert clicks == ["Spain"]
+    assert f"geoId={SPAIN_ID}" in url
+
+
+def test_location_option_with_the_map_geo_id_in_href_is_clicked(monkeypatch):
+    options = option("Otra cosa") + option(
+        "Algo raro", href=f"/jobs/search-results/?geoId={SPAIN_ID}", push=SPAIN_ID
+    )
+
+    error, clicks, url = run_location(monkeypatch, "España", options)
+
+    assert error is None
+    assert clicks == ["Algo raro"]
+    assert f"geoId={SPAIN_ID}" in url
+
+
+def test_location_without_matching_suggestion_fails_without_click(monkeypatch):
+    options = option("Greater Córdoba, Spain Area") + option(
+        "Port of Spain", href="/jobs/search-results/?geoId=90009790"
+    )
+
+    error, clicks, _ = run_location(
+        monkeypatch, "España", options, outside=geo_links(SPAIN_ID)
+    )
+
+    assert error.reason == "location_mismatch"
+    assert clicks == []
+
+
+def test_location_url_without_geo_id_fails_with_location_mismatch(monkeypatch):
+    error, clicks, url = run_location(monkeypatch, "España", option("Spain"))
+
+    assert error.reason == "location_mismatch"
+    assert clicks == ["Spain"]
+    assert "geoId" not in url
+
+
+def test_missing_location_list_fails_even_with_geo_links_outside(monkeypatch):
+    error, clicks, _ = run_location(
+        monkeypatch,
+        "España",
+        option("Spain", push=SPAIN_ID),
+        outside=geo_links(SPAIN_ID),
+        with_list=False,
+    )
+
+    assert error.reason == "location_mismatch"
+    assert clicks == []
+
+
+OFFER_PAGE = (
+    "<!doctype html><html><body>"
+    "{CARDS}"
+    '<div data-testid="{TESTID}" style="width:100px;height:20px">Descripción</div>'
+    "<script>window.hits=[];"
+    "document.addEventListener('click',e=>{"
+    "const b=e.target.closest('[role=button]');"
+    "window.hits.push(b?b.dataset.name:'outside');"
+    "history.pushState({},'','/jobs/search-results/?currentJobId=4321');"
+    "},true);</script></body></html>"
+)
+CARD_BOX = "position:relative;width:200px;height:100px"
+INNER_BUTTON = (
+    '<div role="button" data-name="inner" '
+    'style="position:absolute;left:0;top:0;width:20px;height:20px">Rol</div>'
+)
+
+
+def run_open_offer(monkeypatch, cards, offer_id="4321"):
+    monkeypatch.setattr(linkedin_search, "BOX_TIMEOUT_MS", 300)
+    html = OFFER_PAGE.replace("{CARDS}", cards).replace(
+        "{TESTID}", linkedin_search.DESCRIPTION_BOX_TESTID
+    )
+
+    async def scenario():
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chrome", headless=True)
+            try:
+                page = await browser.new_page()
+                await page.route(
+                    "https://pruebas.invalid/**",
+                    lambda route: route.fulfill(body=html, content_type="text/html"),
+                )
+                await page.goto(TEST_URL)
+                search = LinkedInJobSearch(page, wait=lambda seconds: None)
+                error = None
+                try:
+                    await search.open_offer(offer_id)
+                except LinkedInSearchError as exc:
+                    error = exc
+                return error, await page.evaluate("window.hits"), page.url
+            finally:
+                await browser.close()
+
+    return asyncio.run(scenario())
+
+
+def test_open_offer_clicks_the_inner_role_button_of_a_card_without_role(monkeypatch):
+    cards = (
+        f'<div componentkey="job-card-component-ref-4321" style="{CARD_BOX}">'
+        f"{INNER_BUTTON}</div>"
+    )
+
+    error, hits, url = run_open_offer(monkeypatch, cards)
+
+    assert error is None
+    assert hits == ["inner"]
+    assert "currentJobId=4321" in url
+
+
+def test_open_offer_clicks_a_card_with_role_button(monkeypatch):
+    cards = (
+        '<div role="button" data-name="card" '
+        f'componentkey="job-card-component-ref-4321" style="{CARD_BOX}">'
+        f"{INNER_BUTTON.replace('role="button" ', '')}</div>"
+    )
+
+    error, hits, url = run_open_offer(monkeypatch, cards)
+
+    assert error is None
+    assert hits == ["card"]
+    assert "currentJobId=4321" in url
+
+
+def test_open_offer_ignores_cards_with_a_longer_id(monkeypatch):
+    cards = "".join(
+        f'<div role="button" data-name="{card_id}" '
+        f'componentkey="job-card-component-ref-{card_id}" style="{CARD_BOX}"></div>'
+        for card_id in ("43210", "14321")
+    )
+
+    error, hits, _ = run_open_offer(monkeypatch, cards)
+
+    assert error.reason == "offer_card_not_found"
+    assert hits == []
