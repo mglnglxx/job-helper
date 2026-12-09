@@ -53,6 +53,19 @@ def test_notebooks_have_three_clean_cells_and_only_import_composition(name, inte
     )
     assert _call_names(display) == [interface]
 
+    if name == "prepare_application":
+        (check,) = (
+            node
+            for node in ast.walk(requirements)
+            if isinstance(node, ast.Call) and node.func.id == "check_requirements"
+        )
+        assert any(
+            keyword.arg == "include_cv"
+            and isinstance(keyword.value, ast.Constant)
+            and keyword.value.value is True
+            for keyword in check.keywords
+        )
+
 
 def _call_names(tree):
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]

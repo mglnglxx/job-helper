@@ -1,10 +1,19 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 from typing import Literal, Protocol
 
 from job_helper.application.run_log import RunLog
 from job_helper.domain.application_brief import ApplicationBrief, BriefContent
+from job_helper.domain.application_cv import (
+    AdaptedCv,
+    CvLanguage,
+    CvSelection,
+    CvSkillCategory,
+    CvVerificationFragment,
+    MasterCv,
+)
 from job_helper.domain.application_tracking import StageReading, TrackedApplication
 from job_helper.domain.emergency_stop import EmergencyDetection, EmergencyLock
 from job_helper.domain.human_typing import Keystroke
@@ -103,6 +112,44 @@ class ApplicationBriefStore(Protocol):
     def save(self, brief: ApplicationBrief) -> None: ...
 
     def list_ids(self) -> frozenset[str]: ...
+
+
+class CvSource(Protocol):
+    def read_cv(self) -> MasterCv: ...
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CvAdaptationRequest:
+    title: str
+    company: str
+    description: str
+    headline: str
+    summary: tuple[str, ...]
+    achievements: tuple[tuple[str, ...], ...]
+    skills: tuple[CvSkillCategory, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CvVerificationRequest:
+    language: CvLanguage
+    fragments: tuple[CvVerificationFragment, ...]
+
+
+class CvAdapter(Protocol):
+    def adapt_cv(self, request: CvAdaptationRequest) -> CvSelection: ...
+
+    def verify_cv(self, request: CvVerificationRequest) -> None: ...
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PublishedCv:
+    html: str
+    pdf_path: Path
+    cleanup_pending: bool = False
+
+
+class CvPublisher(Protocol):
+    def publish_cv(self, linkedin_id: str, cv: AdaptedCv) -> PublishedCv: ...
 
 
 class RunLogWriter(Protocol):

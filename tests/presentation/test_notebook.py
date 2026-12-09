@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
@@ -26,6 +27,10 @@ from job_helper.application.prepare_application_brief import (
     PrepareApplicationBrief,
     PreparedBrief,
 )
+from job_helper.application.prepare_application_cv import (
+    PrepareApplicationCv,
+    PreparedCv,
+)
 from job_helper.application.update_application_stage import (
     UpdateApplicationStage,
     UpdatedApplication,
@@ -34,6 +39,10 @@ from job_helper.domain.application_tracking import ApplicationStage, NextStep
 from job_helper.domain.job_offer import JobOffer, Modality
 from job_helper.domain.offer_scoring import OfferScore
 from job_helper.domain.offer_state import OfferStatus
+from job_helper.infrastructure.ai import ollama_cv_adapter
+from job_helper.infrastructure.ai.ollama_cv_adapter import CvAdapterError
+from job_helper.infrastructure.storage.application_cv_files import CvPublicationError
+from job_helper.infrastructure.storage.cv_file import CvFileError
 from job_helper.presentation.notebook import (
     make_applications_interface,
     make_daily_shortlist_interface,
@@ -339,7 +348,9 @@ def test_show_brief_uses_selected_offer(monkeypatch):
     )
     monkeypatch.setattr(composition, "list_preparation_offers", lambda: read_choices)
     monkeypatch.setattr(composition, "prepare_application_brief", lambda: prepare)
-    selector, button, output = composition.show_prepare_application_interface().children
+    selector, button, output, _, cv_output = (
+        composition.show_prepare_application_interface().children
+    )
 
     read_choices.assert_called_once_with(ListPreparationOffers())
     assert_choices(selector, [("11", "Analista", "Acme"), ("22", "Analista", "Acme")])
@@ -353,6 +364,7 @@ def test_show_brief_uses_selected_offer(monkeypatch):
         PrepareApplicationBrief("22", include_remembered=True)
     )
     (result,) = output.outputs
+    assert cv_output.outputs == ()
     assert result["output_type"] == "display_data"
     html = result["data"]["text/html"]
     assert "<article" in html
@@ -366,10 +378,143 @@ def test_show_brief_uses_selected_offer(monkeypatch):
         assert point in html
 
 
+@pytest.mark.parametrize("cleanup_pending", [False, True])
+def test_show_cv_uses_selected_offer_and_its_own_output(
+    monkeypatch, tmp_path, cleanup_pending
+):
+    read_choices = Mock(
+        return_value=(
+            OfferChoice("11", "Analista", "Acme"),
+            OfferChoice("22", "Analista", "Acme"),
+        )
+    )
+    pdf_path = tmp_path / "ejemplo & revisión" / "cv.pdf"
+    prepare = Mock(
+        return_value=PreparedCv(
+            "22",
+            "<h1>Candidatura de prueba</h1>",
+            pdf_path,
+            cleanup_pending=cleanup_pending,
+        )
+    )
+    brief = Mock()
+    monkeypatch.setattr(composition, "list_preparation_offers", lambda: read_choices)
+    monkeypatch.setattr(composition, "prepare_application_cv", lambda: prepare)
+    monkeypatch.setattr(composition, "prepare_application_brief", lambda: brief)
+    selector, _, brief_output, button, output = (
+        composition.show_prepare_application_interface().children
+    )
+
+    assert button.description == "CV adaptado"
+    assert selector.value is None
+    prepare.assert_not_called()
+    selector.value = "22"
+    button.click()
+
+    prepare.assert_called_once_with(PrepareApplicationCv("22"))
+    brief.assert_not_called()
+    assert brief_output.outputs == ()
+    (result,) = output.outputs
+    assert result["output_type"] == "display_data"
+    html = result["data"]["text/html"]
+    assert "<iframe" in html and "sandbox" in html
+    assert "&lt;h1&gt;Candidatura de prueba&lt;/h1&gt;" in html
+    assert "ejemplo &amp; revisión/cv.pdf" in html
+    assert ("cleanup_pending:" in html) == cleanup_pending
+    if cleanup_pending:
+        assert 'role="status"' in html
+        assert "archivos temporales" in html and "para esta oferta" in html
+    assert not button.disabled
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason", "message"),
+    [
+        (CvFileError("not_found"), "not_found", "Falta cv.md"),
+        (CvFileError("unreadable"), "unreadable", "leer cv.md"),
+        (CvFileError("invalid_format"), "invalid_format", "formato inválido"),
+        (CvAdapterError("ollama_unavailable"), "ollama_unavailable", "Ollama"),
+        (CvAdapterError("model_not_found"), "model_not_found", "modelo"),
+        (CvAdapterError("invalid_response"), "invalid_response", "inválida"),
+        (CvPublicationError(), "publication_failed", "HTML y el PDF"),
+        (
+            CvPublicationError(cleanup_pending=True),
+            "publication_failed",
+            "HTML y el PDF",
+        ),
+        (RuntimeError("FALLO_SINTÉTICO_INVISIBLE"), None, TECHNICAL_ERROR),
+    ],
+)
+def test_cv_replaces_preview_with_a_fixed_error(failure, reason, message):
+    show_cv = AsyncMock(
+        side_effect=[
+            composition.ApplicationCvPreview(
+                "<h1>Vista anterior</h1>", Path("data/applications/22/cv.pdf")
+            ),
+            failure,
+        ]
+    )
+    selector, _, brief_output, button, output = make_prepare_application_interface(
+        read_options=AsyncMock(return_value=(("Analista · Acme", "22"),)),
+        show_brief=AsyncMock(),
+        show_cv=show_cv,
+        describe_error=composition.describe_error,
+    ).children
+    selector.value = "22"
+    button.click()
+    assert output.outputs[0]["output_type"] == "display_data"
+
+    button.click()
+
+    assert show_cv.await_args_list == [call("22")] * 2
+    (result,) = output.outputs
+    assert result["output_type"] == "stream"
+    error = printed(output)
+    if reason is None:
+        assert error == message
+    else:
+        assert error.startswith(f"{reason}:")
+        assert message in error
+    cleanup_pending = (
+        isinstance(failure, CvPublicationError) and failure.cleanup_pending
+    )
+    assert ("\ncleanup_pending:" in error) == cleanup_pending
+    if cleanup_pending:
+        assert "archivos temporales" in error and "para esta oferta" in error
+    assert "FALLO_SINTÉTICO_INVISIBLE" not in error
+    assert brief_output.outputs == ()
+    assert not button.disabled
+
+
+def test_cv_checks_memory_again_when_the_selected_offer_expires(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    offer_choice = OfferChoice("22", "Analista", "Acme")
+    memory = Mock()
+    read_choices = Mock(return_value=(offer_choice,))
+    chat = Mock()
+    monkeypatch.setattr(composition, "list_preparation_offers", lambda: read_choices)
+    monkeypatch.setattr(composition, "_semantic_memory", lambda: memory)
+    monkeypatch.setattr(ollama_cv_adapter, "make_local_ollama_chat", lambda _: chat)
+    selector, _, brief_output, button, output = (
+        composition.show_prepare_application_interface().children
+    )
+    selector.value = "22"
+    memory.find_offer.return_value = None
+
+    button.click()
+
+    memory.find_offer.assert_called_once_with("22")
+    chat.assert_not_called()
+    assert printed(output).startswith("application_cv.linkedin_id.offer_not_in_memory:")
+    assert brief_output.outputs == ()
+    assert not (tmp_path / "data").exists()
+
+
 def test_actions_require_a_selection():
     options = (("Analista · Acme", "11"),)
     error = composition.describe_error
     reject, apply, update, show = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+    show_cv = AsyncMock()
     _, _, _, reject_button, reject_output, apply_button, apply_output, *_ = (
         make_daily_shortlist_interface(
             search=AsyncMock(),
@@ -386,16 +531,22 @@ def test_actions_require_a_selection():
         update=update,
         describe_error=error,
     ).children
-    _, show_button, show_output = make_prepare_application_interface(
-        read_options=AsyncMock(return_value=options),
-        show_brief=show,
-        describe_error=error,
-    ).children
-    empty_selector, empty_button, empty_output = make_prepare_application_interface(
-        read_options=AsyncMock(return_value=()),
-        show_brief=show,
-        describe_error=error,
-    ).children
+    _, show_button, show_output, cv_button, cv_output = (
+        make_prepare_application_interface(
+            read_options=AsyncMock(return_value=options),
+            show_brief=show,
+            show_cv=show_cv,
+            describe_error=error,
+        ).children
+    )
+    empty_selector, empty_button, empty_output, empty_cv_button, empty_cv_output = (
+        make_prepare_application_interface(
+            read_options=AsyncMock(return_value=()),
+            show_brief=show,
+            show_cv=show_cv,
+            describe_error=error,
+        ).children
+    )
 
     message.value = "BORRADOR_SINTÉTICO"
     for button in (
@@ -403,22 +554,29 @@ def test_actions_require_a_selection():
         apply_button,
         update_button,
         show_button,
+        cv_button,
         empty_button,
+        empty_cv_button,
     ):
         button.click()
 
-    for action in (reject, apply, update, show):
+    for action in (reject, apply, update, show, show_cv):
         action.assert_not_called()
     assert (
         printed(reject_output)
         == printed(apply_output)
         == printed(show_output)
+        == printed(cv_output)
         == "Selecciona una oferta."
     )
     assert printed(update_output) == "Selecciona una solicitud."
     assert message.value == ""
     assert empty_selector.options == ()
-    assert printed(empty_output) == "No hay ofertas disponibles para preparar."
+    assert (
+        printed(empty_output)
+        == printed(empty_cv_output)
+        == "No hay ofertas disponibles para preparar."
+    )
 
 
 @pytest.mark.parametrize("fails", [False, True])

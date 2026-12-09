@@ -2,13 +2,14 @@
 
 Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de LinkedIn que mejor encajan con tu perfil: las busca con Playwright conectado a tu Chrome por CDP y las puntúa con una función determinista, con los pesos de tu `criteria.yaml`. La lista diaria, el seguimiento y la preparación de candidaturas se usan desde [tres notebooks de Jupyter](#notebooks). No usa APIs de pago.
 
-El repositorio contiene el paquete `job_helper` con sus capas, las plantillas del perfil y los criterios, los tests y las herramientas de calidad. Cada capa tiene:
+El repositorio contiene el paquete `job_helper` con sus capas, las plantillas del perfil, los criterios y el CV maestro, los tests y las herramientas de calidad.
 
 - Dominio: la oferta y sus estados (vista, rechazada o solicitada), los criterios, el filtro de exclusión y la deduplicación por ID de LinkedIn, que descartan ofertas antes de puntuarlas, y la puntuación de cada oferta. También el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados, las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y los términos del stack que salen del perfil. Calcula además las pausas humanas (el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto) y el plan de escritura humana de un texto. Fija el plazo de 30 días de las ofertas en la memoria semántica. Define las etapas, los siguientes pasos y los recordatorios de las solicitudes, su resumen de los últimos 7 días y las reglas de la hoja de preparación.
-- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria, `mark_offer` marca una oferta como vista, rechazada o solicitada y da de alta la solicitada en el seguimiento, `forget_old_offers` olvida las ofertas antiguas de la memoria semántica, `update_application_stage` actualiza una solicitud a partir de un correo o una nota, `prepare_application_brief` prepara su hoja y `build_application_board` arma el tablero del seguimiento.
-- `infrastructure/browser/`: la sesión de Chrome por CDP, el modo «primer login», el adaptador que espera las pausas, la lectura de las señales de freno en una página, el adaptador que busca en LinkedIn y abre ofertas, el lector de las tarjetas de resultados y el lector del detalle de una oferta.
-- `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, los almacenes del estado de las ofertas, del seguimiento y de las hojas de preparación, y los ficheros del bloqueo y de los logs.
-- `infrastructure/ai/`: la memoria semántica con Mem0, Qdrant embebido y Ollama, el clasificador de etapas y el generador de hojas de preparación con Ollama.
+- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria, `mark_offer` marca una oferta como vista, rechazada o solicitada y da de alta la solicitada en el seguimiento, `forget_old_offers` olvida las ofertas antiguas de la memoria semántica, `update_application_stage` actualiza una solicitud a partir de un correo o una nota, `prepare_application_brief` prepara su hoja, `build_application_board` arma el tablero del seguimiento y `prepare_application_cv` adapta el CV a la oferta elegida.
+- `infrastructure/browser/`: la sesión de Chrome por CDP, el modo «primer login», el adaptador que espera las pausas, la lectura de las señales de freno en una página, el adaptador que busca en LinkedIn y abre ofertas, el lector de las tarjetas de resultados, el lector del detalle de una oferta y `ChromePdfPrinter`, que imprime el CV en PDF.
+- `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, los almacenes del estado de las ofertas, del seguimiento y de las hojas de preparación, y los ficheros del bloqueo y de los logs. `CvFile` lee el maestro y `ApplicationCvFiles` publica el HTML y el PDF.
+- `infrastructure/ai/`: la memoria semántica con Mem0, Qdrant embebido y Ollama, el clasificador de etapas, el generador de hojas de preparación y `OllamaCvAdapter`, que adapta y comprueba el CV con Ollama.
+- `presentation/cv_html.py` genera el HTML y la vista previa del CV.
 - `shared/`: el tipo de error, que usan el dominio y el cargador.
 
 Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -17,8 +18,9 @@ Las capas y dónde va cada pieza están en [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 - [uv](https://docs.astral.sh/uv/), que gestiona el entorno y las dependencias.
 - Python 3.13, fijado en `.python-version`.
-- Ollama instalado en el Mac, fuera de Docker, en `http://127.0.0.1:11434` y con los modelos `qwen3:4b-instruct` y `nomic-embed-text`. La memoria semántica usa los dos. El seguimiento y la hoja de preparación usan el modelo de chat. Instálalos con `ollama pull qwen3:4b-instruct` y `ollama pull nomic-embed-text`. [Ollama](https://ollama.com)
-- Google Chrome, instalado en `/Applications/Google Chrome.app`. job-helper lo abre con un perfil propio, `.job-helper/chrome-profile`, nunca con tu perfil personal, y Playwright se conecta a él por CDP, así que no hace falta `playwright install`.
+- Ollama instalado en el Mac, fuera de Docker, en `http://127.0.0.1:11434` y con los modelos `qwen3:4b-instruct` y `nomic-embed-text`. La memoria semántica usa los dos. El seguimiento, la hoja de preparación y el CV adaptado usan el modelo de chat. Instálalos con `ollama pull qwen3:4b-instruct` y `ollama pull nomic-embed-text`. [Ollama](https://ollama.com)
+- Google Chrome, instalado en `/Applications/Google Chrome.app`. Para buscar en LinkedIn, job-helper abre Chrome con el perfil `.job-helper/chrome-profile` y Playwright se conecta por CDP, así que no hace falta `playwright install`. Para imprimir el CV usa Chrome sin ventana y con un perfil temporal propio.
+- Regenerar un CV requiere macOS y un volumen para `data/applications/` que admita el intercambio de directorios (`RENAME_SWAP`).
 
 ## Instalación
 
@@ -47,6 +49,21 @@ Por defecto, el cargador de criterios lee el `criteria.yaml` del directorio de t
 De `profile.md`, la puntuación usa los términos de las secciones «### Lo que domino» y «### Lo que estoy aprendiendo»: el texto bajo cada encabezado, hasta el siguiente, separado por comas y por « y », sin el punto final. Deja esos dos encabezados tal cual: si falta una sección, no aporta términos.
 
 El presupuesto diario acota cada límite a un tope fijo: 3 búsquedas para `max_searches`, 30 ofertas abiertas para `max_offers_opened` y 3 perfiles visitados para `max_profiles_visited`. Un valor por encima del tope queda en el tope, y uno negativo queda en 0, que deja ese límite alcanzado desde el principio.
+
+### CV maestro
+
+Para generar un CV adaptado, copia [cv.example.md](cv.example.md) a `cv.md` en la raíz y sustituye los datos de ejemplo por los tuyos. Guarda el fichero en UTF-8. Git ignora `cv.md`.
+
+```sh
+cp cv.example.md cv.md
+```
+
+Escribe el nombre con `#` y, debajo, el titular y el contacto en dos líneas de texto. Conserva los cuatro encabezados `##` del ejemplo en este orden.
+
+- `Professional Summary` contiene una lista de puntos.
+- `Professional Experience` tiene al menos un puesto, con el encabezado `### Puesto | Empresa (Lugar) | Años`. Bajo cada puesto, escribe el contexto en texto y añade al menos dos logros distintos como puntos de lista.
+- `Skills` tiene al menos una categoría, con su encabezado `###` y sus puntos de lista.
+- `Education & Languages` contiene la formación y los idiomas en líneas de texto o puntos de lista.
 
 ## Sesión de LinkedIn
 
@@ -210,15 +227,33 @@ Abre el fichero del flujo que quieras usar en el explorador de JupyterLab.
 
 - `notebooks/daily_shortlist.ipynb`. Pulsa «Buscar ofertas» para ejecutar la [lista diaria](#lista-diaria). El desplegable muestra el título y la empresa de las ofertas de la última búsqueda correcta. Una búsqueda correcta lo sustituye, incluso si devuelve una lista vacía. Si falla la búsqueda, aparece el error y las últimas ofertas siguen disponibles en el desplegable. Elige una y pulsa «Rechazar» o «Marcar como solicitada». El botón «Olvidar ofertas antiguas» muestra cuántas ofertas se han retirado de la [memoria semántica](#memoria-semántica).
 - `notebooks/applications.ipynb`. Consulta el tablero y el resumen semanal. Usa «Actualizar etapa» para enviar un correo o una nota sobre la solicitud elegida. [Seguimiento de las solicitudes](#seguimiento-de-las-solicitudes)
-- `notebooks/prepare_application.ipynb`. Elige una oferta y pulsa «Ver hoja de preparación». [Hoja de preparación](#hoja-de-preparación)
+- `notebooks/prepare_application.ipynb`. Elige una oferta para ver su hoja de preparación o generar un CV adaptado. [Preparar candidatura](#preparar-candidatura)
 
-Ejecuta las tres celdas de cada notebook en orden. La primera importa de `job_helper.composition`. La segunda sitúa el kernel en la raíz y comprueba el perfil, los criterios, Ollama y sus dos modelos. Corrige cualquier requisito ausente antes de ejecutar la tercera, que muestra la interfaz.
+Ejecuta las tres celdas de cada notebook en orden. La primera importa de `job_helper.composition`. La segunda sitúa el kernel en la raíz y comprueba el perfil, los criterios, Ollama y sus dos modelos. En el notebook de preparación comprueba además que `cv.md` se pueda leer y tenga el formato esperado. La tercera celda muestra la interfaz. Si el aviso se refiere a `cv.md`, puedes seguir usando la hoja de preparación.
 
 Al alternar entre notebooks, elige el mismo kernel en ejecución en el selector de kernel de JupyterLab. Qdrant local bloquea su carpeta mientras el proceso la tiene abierta. Si prefieres usar otro kernel, apaga el anterior desde el menú «Kernel» antes de ejecutar el siguiente notebook.
 
 Cada oferta de la lista muestra su posición, el título, la empresa, la ubicación si la hay, la URL, las seis subpuntuaciones con su nombre, el total y las señales disponibles (`verified_page`, `employee_count` como rango mín-máx, `company_age` con el año de fundación, `staffing_agency_or_consultancy` y `repost`). Si ninguna oferta alcanza el umbral, la salida de la búsqueda lo indica.
 
 Los resultados y los errores de cada acción aparecen debajo de su botón. El botón se desactiva mientras la acción está en curso y vuelve a estar disponible al terminar. Si falla la hoja al marcar una oferta, la confirmación del marcado sigue visible junto al error.
+
+### Preparar candidatura
+
+En `prepare_application.ipynb`, elige una oferta guardada en la memoria semántica por su título y empresa y pulsa «CV adaptado». El notebook comprueba que la oferta siga en la memoria al pulsar el botón. Pulsa «Ver hoja de preparación» para preparar la primera llamada con la empresa. [Hoja de preparación](#hoja-de-preparación)
+
+Al terminar, el notebook muestra la vista previa HTML y la ruta del PDF. Los archivos quedan en `data/applications/<linkedin_id>/cv.html` y `data/applications/<linkedin_id>/cv.pdf`. Si editas el [CV maestro](#cv-maestro), vuelve a pulsar «CV adaptado» para sustituir ambos archivos juntos.
+
+Para retirar el resultado, detén job-helper y borra `cv.html` y `cv.pdf` del directorio de esa oferta. Si queda el directorio temporal `data/applications/.cv-<linkedin_id>/`, bórralo. Retira también los subdirectorios temporales `.cv-*` que hayan quedado dentro del directorio de la oferta tras una publicación antigua.
+
+Si hay un fallo, el resultado muestra un motivo fijo.
+
+- `not_found`, `unreadable` o `invalid_format` si falta `cv.md`, no se puede leer como UTF-8 o no sigue el formato del ejemplo.
+- `application_cv.linkedin_id.offer_not_in_memory` si la oferta ya no está en la memoria, `application_cv.linkedin_id.invalid_offer_id` si el ID no consta solo de dígitos ASCII, o `memory_failed` si falla la consulta.
+- `invalid_config`, `ollama_unavailable` o `model_not_found` si falla la configuración, la conexión con Ollama o la disponibilidad del modelo.
+- `invalid_response` o `application_cv.selection.invalid_response` si la adaptación o su comprobación no se validan.
+- `publication_failed` si falla la impresión con Chrome o cualquier otro paso previo a publicar. El directorio de la oferta queda como estaba.
+
+`cleanup_pending` avisa de que quedan temporales pendientes de retirar. Si el aviso aparece con la vista previa, el par nuevo ya está guardado. También puede acompañar a `publication_failed`. Job-helper vuelve a intentar la limpieza la próxima vez que generes el CV de esa oferta.
 
 ### Guardar los notebooks limpios
 

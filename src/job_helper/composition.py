@@ -35,11 +35,16 @@ from job_helper.application.mark_offer import (
     MarkOffer,
     make_mark_offer,
 )
-from job_helper.application.ports import OfferChoice
+from job_helper.application.ports import CvPublisher, OfferChoice
 from job_helper.application.prepare_application_brief import (
     PrepareApplicationBrief,
     PreparedBrief,
     make_prepare_application_brief,
+)
+from job_helper.application.prepare_application_cv import (
+    PrepareApplicationCv,
+    PreparedCv,
+    make_prepare_application_cv,
 )
 from job_helper.application.search_offers import (
     FoundOffers,
@@ -65,11 +70,17 @@ from job_helper.infrastructure.ai.ollama_brief_generator import (
     BriefGeneratorSettings,
     OllamaBriefGenerator,
 )
+from job_helper.infrastructure.ai.ollama_cv_adapter import (
+    CvAdapterError,
+    CvAdapterSettings,
+    OllamaCvAdapter,
+)
 from job_helper.infrastructure.ai.ollama_stage_classifier import (
     OllamaStageClassifier,
     StageClassifierError,
     StageClassifierSettings,
 )
+from job_helper.infrastructure.browser.chrome_pdf import ChromePdfPrinter
 from job_helper.infrastructure.browser.chrome_session import (
     ChromeSession,
     ChromeSessionError,
@@ -84,10 +95,15 @@ from job_helper.infrastructure.browser.pacing import wait
 from job_helper.infrastructure.storage.application_brief_store import (
     SqliteApplicationBriefStore,
 )
+from job_helper.infrastructure.storage.application_cv_files import (
+    ApplicationCvFiles,
+    CvPublicationError,
+)
 from job_helper.infrastructure.storage.criteria_file import (
     CriteriaFileError,
     load_criteria,
 )
+from job_helper.infrastructure.storage.cv_file import CvFile, CvFileError
 from job_helper.infrastructure.storage.emergency_lock_file import EmergencyLockFile
 from job_helper.infrastructure.storage.offer_state_store import SqliteOfferStateStore
 from job_helper.infrastructure.storage.profile_file import (
@@ -99,6 +115,11 @@ from job_helper.infrastructure.storage.tracked_application_store import (
     SqliteTrackedApplicationStore,
 )
 from job_helper.presentation import notebook
+from job_helper.presentation.cv_html import (
+    CV_CLEANUP_PENDING_TEXT,
+    ApplicationCvPreview,
+    render_cv_html,
+)
 from job_helper.shared.errors import DomainError
 
 CHROME_PATH = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -113,6 +134,8 @@ SIGNAL_RECOVERY_TEXT = f"{_SIGNAL_RECOVERY_STEPS} vuelve a ejecutar la celda."
 RUN_LOG_DIR = Path("data/runs")
 PROFILE_FILE = Path("profile.md")
 CRITERIA_FILE = Path("criteria.yaml")
+CV_FILE = Path("cv.md")
+APPLICATION_CV_DIR = Path("data/applications")
 OFFER_STATE_FILE = Path("data/offer-state.sqlite")
 OLLAMA_URL = "http://127.0.0.1:11434"
 CHAT_MODEL = "qwen3:4b-instruct"
@@ -257,6 +280,26 @@ def prepare_application_brief() -> Callable[[PrepareApplicationBrief], PreparedB
     )
 
 
+def prepare_application_cv(
+    *, publisher: CvPublisher | None = None
+) -> Callable[[PrepareApplicationCv], PreparedCv]:
+    if publisher is None:
+        printer = ChromePdfPrinter(chrome_path=CHROME_PATH)
+        publisher = ApplicationCvFiles(
+            root=APPLICATION_CV_DIR,
+            render_html=render_cv_html,
+            print_pdf=printer.print_pdf,
+        )
+    return make_prepare_application_cv(
+        memory=_semantic_memory(),
+        cv_source=CvFile(CV_FILE),
+        adapter=OllamaCvAdapter(
+            CvAdapterSettings(ollama_url=OLLAMA_URL, model=CHAT_MODEL)
+        ),
+        publisher=publisher,
+    )
+
+
 def list_preparation_offers() -> Callable[
     [ListPreparationOffers], tuple[OfferChoice, ...]
 ]:
@@ -331,6 +374,8 @@ def describe_error(
         return f"{error.code}: {error.message} {signal_recovery}"
     if isinstance(error, DomainError):
         return f"{error.code}: {error.message}"
+    if isinstance(error, CvPublicationError) and error.cleanup_pending:
+        return f"{error.reason}: {error}\n{CV_CLEANUP_PENDING_TEXT}"
     if isinstance(
         error,
         NotebookError
@@ -340,17 +385,22 @@ def describe_error(
         | LinkedInSearchError
         | SemanticMemoryError
         | StageClassifierError
-        | BriefGeneratorError,
+        | BriefGeneratorError
+        | CvFileError
+        | CvAdapterError
+        | CvPublicationError,
     ):
         return f"{error.reason}: {error}"
     return TECHNICAL_ERROR_TEXT
 
 
-def check_requirements(start: Path | None = None) -> str:
-    return _NOTEBOOK_EXECUTOR.submit(_check_requirements, start).result()
+def check_requirements(start: Path | None = None, *, include_cv: bool = False) -> str:
+    return _NOTEBOOK_EXECUTOR.submit(
+        _check_requirements, start, include_cv=include_cv
+    ).result()
 
 
-def _check_requirements(start: Path | None) -> str:
+def _check_requirements(start: Path | None, *, include_cv: bool = False) -> str:
     try:
         root = find_project_root(start or Path.cwd())
         if root is None:
@@ -359,6 +409,9 @@ def _check_requirements(start: Path | None) -> str:
         missing = find_missing_requirements()
         if missing:
             raise NotebookError("missing_requirements", missing)
+        if include_cv:
+            CvFile(CV_FILE).read_cv()
+            return "Todo listo: perfil, criterios, Ollama, modelos y CV."
         return "Todo listo: perfil, criterios, Ollama y modelos."
     except Exception as error:  # noqa: BLE001
         return describe_error(error)
@@ -614,6 +667,13 @@ def show_application_brief(
         return ApplicationBriefHtml(f"<p>{html.escape(describe_error(error))}</p>")
 
 
+def show_application_cv(linkedin_id: str) -> ApplicationCvPreview:
+    prepared = prepare_application_cv()(PrepareApplicationCv(linkedin_id))
+    return ApplicationCvPreview(
+        prepared.html, prepared.pdf_path, cleanup_pending=prepared.cleanup_pending
+    )
+
+
 async def _run_notebook_operation[Result](operation: Callable[[], Result]) -> Result:
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(_NOTEBOOK_EXECUTOR, operation)
@@ -688,6 +748,9 @@ def show_prepare_application_interface() -> notebook.VBox:
         read_options=lambda: _run_notebook_operation(read_options),
         show_brief=lambda linkedin_id: _run_notebook_operation(
             partial(show_application_brief, linkedin_id, include_remembered=True)
+        ),
+        show_cv=lambda linkedin_id: _run_notebook_operation(
+            partial(show_application_cv, linkedin_id)
         ),
         describe_error=describe_error,
     )

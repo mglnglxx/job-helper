@@ -68,7 +68,7 @@ class BriefGeneratorError(Exception):
         self.reason = reason
 
 
-def _default_chat(url: str) -> Chat:
+def make_local_ollama_chat(url: str) -> Chat:
     def chat(**kwargs: Any) -> Any:
         import ollama
 
@@ -118,7 +118,7 @@ class OllamaBriefGenerator:
     ) -> None:
         _validate(settings)
         self._model = settings.model
-        self._chat = chat or _default_chat(settings.ollama_url)
+        self._chat = chat or make_local_ollama_chat(settings.ollama_url)
 
     def generate(self, request: BriefRequest) -> BriefContent:
         try:
