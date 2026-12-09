@@ -1,7 +1,11 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from job_helper.application.ports import Clock, TrackedApplicationStore
+from job_helper.application.ports import (
+    ApplicationBriefStore,
+    Clock,
+    TrackedApplicationStore,
+)
 from job_helper.domain.application_tracking import (
     ApplicationStage,
     NextStep,
@@ -28,6 +32,7 @@ class BoardCard:
     next_step: NextStep
     days_in_stage: int
     needs_follow_up: bool
+    brief_ready: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,11 +68,15 @@ def _summary(summary: WeeklySummary) -> BoardSummary:
 
 
 def make_build_application_board(
-    *, applications: TrackedApplicationStore, clock: Clock
+    *,
+    applications: TrackedApplicationStore,
+    briefs: ApplicationBriefStore,
+    clock: Clock,
 ) -> Callable[[BuildApplicationBoard], ApplicationBoard]:
     def build_application_board(command: BuildApplicationBoard) -> ApplicationBoard:
         now = clock()
         tracked = applications.list_all()
+        ready = briefs.list_ids()
 
         def card(application: TrackedApplication) -> BoardCard:
             return BoardCard(
@@ -79,6 +88,7 @@ def make_build_application_board(
                 application.next_step,
                 days_in_stage(application, now),
                 needs_follow_up(application, now),
+                application.linkedin_id in ready,
             )
 
         cards = sorted(

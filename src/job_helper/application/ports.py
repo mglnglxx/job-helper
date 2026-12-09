@@ -4,6 +4,7 @@ from datetime import date, datetime
 from typing import Literal, Protocol
 
 from job_helper.application.run_log import RunLog
+from job_helper.domain.application_brief import ApplicationBrief, BriefContent
 from job_helper.domain.application_tracking import StageReading, TrackedApplication
 from job_helper.domain.emergency_stop import EmergencyDetection, EmergencyLock
 from job_helper.domain.human_typing import Keystroke
@@ -50,6 +51,7 @@ class RememberedOffer:
     title: str
     company: str
     url: str
+    description: str = field(default="", repr=False)
 
 
 class SemanticMemory(Protocol):
@@ -72,6 +74,26 @@ class TrackedApplicationStore(Protocol):
 
 class StageClassifier(Protocol):
     def classify(self, message: str) -> StageReading: ...
+
+
+@dataclass(frozen=True, slots=True)
+class BriefRequest:
+    title: str
+    company: str
+    description: str = field(repr=False)
+    profile: str = field(repr=False)
+
+
+class BriefGenerator(Protocol):
+    def generate(self, request: BriefRequest) -> BriefContent: ...
+
+
+class ApplicationBriefStore(Protocol):
+    def find(self, linkedin_id: str) -> ApplicationBrief | None: ...
+
+    def save(self, brief: ApplicationBrief) -> None: ...
+
+    def list_ids(self) -> frozenset[str]: ...
 
 
 class RunLogWriter(Protocol):

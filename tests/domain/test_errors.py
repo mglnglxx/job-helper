@@ -93,3 +93,13 @@ def test_factory_builds_tracking_errors(label, reason, kind, entity, field):
     assert error.entity == entity
     assert error.field == field
     assert label in error.message
+
+
+def test_factory_builds_offer_not_in_memory_error():
+    error = domain_error("application_brief.linkedin_id", "offer_not_in_memory")
+
+    assert error.kind is ErrorKind.NOT_FOUND
+    assert error.code == "application_brief.linkedin_id.offer_not_in_memory"
+    assert error.entity == "application_brief"
+    assert error.field == "linkedin_id"
+    assert "application_brief.linkedin_id" in error.message

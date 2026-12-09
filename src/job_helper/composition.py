@@ -29,6 +29,11 @@ from job_helper.application.mark_offer import (
     MarkOffer,
     make_mark_offer,
 )
+from job_helper.application.prepare_application_brief import (
+    PrepareApplicationBrief,
+    PreparedBrief,
+    make_prepare_application_brief,
+)
 from job_helper.application.search_offers import (
     FoundOffers,
     SearchOffers,
@@ -48,6 +53,11 @@ from job_helper.infrastructure.ai.mem0_memory import (
     Mem0Settings,
     SemanticMemoryError,
 )
+from job_helper.infrastructure.ai.ollama_brief_generator import (
+    BriefGeneratorError,
+    BriefGeneratorSettings,
+    OllamaBriefGenerator,
+)
 from job_helper.infrastructure.ai.ollama_stage_classifier import (
     OllamaStageClassifier,
     StageClassifierError,
@@ -64,6 +74,9 @@ from job_helper.infrastructure.browser.linkedin_search import (
     LinkedInSearchError,
 )
 from job_helper.infrastructure.browser.pacing import wait
+from job_helper.infrastructure.storage.application_brief_store import (
+    SqliteApplicationBriefStore,
+)
 from job_helper.infrastructure.storage.criteria_file import (
     CriteriaFileError,
     load_criteria,
@@ -113,6 +126,12 @@ NEXT_STEP_LABELS = {
     NextStep.NONE: "nada",
 }
 TECHNICAL_ERROR_TEXT = "Ha ocurrido un error técnico."
+BRIEF_SECTION_LABELS = {
+    "role": "El puesto",
+    "pitch": "Cómo presentarte",
+    "interviews": "Entrevistas probables",
+    "preparation": "Qué preparar",
+}
 SCORE_LABELS = (
     ("stack_fit", "encaje del stack"),
     ("seniority", "nivel"),
@@ -209,9 +228,23 @@ def update_application_stage() -> Callable[
     )
 
 
+def prepare_application_brief() -> Callable[[PrepareApplicationBrief], PreparedBrief]:
+    return make_prepare_application_brief(
+        applications=SqliteTrackedApplicationStore(OFFER_STATE_FILE),
+        briefs=SqliteApplicationBriefStore(OFFER_STATE_FILE),
+        memory=_semantic_memory(),
+        profile_source=ProfileFile(PROFILE_FILE),
+        generator=OllamaBriefGenerator(
+            BriefGeneratorSettings(ollama_url=OLLAMA_URL, model=CHAT_MODEL)
+        ),
+        clock=_utc_now,
+    )
+
+
 def build_application_board() -> Callable[[BuildApplicationBoard], ApplicationBoard]:
     return make_build_application_board(
         applications=SqliteTrackedApplicationStore(OFFER_STATE_FILE),
+        briefs=SqliteApplicationBriefStore(OFFER_STATE_FILE),
         clock=_utc_now,
     )
 
@@ -279,7 +312,8 @@ def describe_error(error: Exception) -> str:
         | ChromeSessionError
         | LinkedInSearchError
         | SemanticMemoryError
-        | StageClassifierError,
+        | StageClassifierError
+        | BriefGeneratorError,
     ):
         return f"{error.reason}: {error}"
     return TECHNICAL_ERROR_TEXT
@@ -368,29 +402,40 @@ async def list_daily_shortlist() -> str:
 
 
 def _check_offer_id(linkedin_id: str) -> None:
-    if not linkedin_id or linkedin_id != linkedin_id.strip() or " " in linkedin_id:
+    if not linkedin_id or any(char.isspace() for char in linkedin_id):
         raise NotebookError("invalid_offer_id")
 
 
 def _mark(linkedin_id: str, status: OfferStatus) -> str:
+    _check_offer_id(linkedin_id)
+    marked = mark_offer()(MarkOffer(linkedin_id, status))
+    text = f"Oferta {marked.linkedin_id} marcada como {marked.status.value}."
+    if marked.tracking_stage is not None:
+        stage = STAGE_LABELS[marked.tracking_stage]
+        text += f" Está en el seguimiento, en la etapa {stage}."
+    return text
+
+
+def mark_offer_rejected(linkedin_id: str) -> str:
     try:
-        _check_offer_id(linkedin_id)
-        marked = mark_offer()(MarkOffer(linkedin_id, status))
-        text = f"Oferta {marked.linkedin_id} marcada como {marked.status.value}."
-        if marked.tracking_stage is not None:
-            stage = STAGE_LABELS[marked.tracking_stage]
-            text += f" Está en el seguimiento, en la etapa {stage}."
-        return text
+        return _mark(linkedin_id, OfferStatus.REJECTED)
     except Exception as error:  # noqa: BLE001
         return describe_error(error)
 
 
-def mark_offer_rejected(linkedin_id: str) -> str:
-    return _mark(linkedin_id, OfferStatus.REJECTED)
-
-
 def mark_offer_applied(linkedin_id: str) -> str:
-    return _mark(linkedin_id, OfferStatus.APPLIED)
+    try:
+        text = _mark(linkedin_id, OfferStatus.APPLIED)
+    except Exception as error:  # noqa: BLE001
+        return describe_error(error)
+
+    try:
+        prepare_application_brief()(PrepareApplicationBrief(linkedin_id))
+    except Exception as error:  # noqa: BLE001
+        return (
+            f"{text} No se pudo generar la hoja de preparación. {describe_error(error)}"
+        )
+    return f"{text} Hoja lista. Ábrela con show_application_brief."
 
 
 def forget_old_offers_now() -> str:
@@ -435,7 +480,7 @@ class ApplicationBoardHtml:
         return self._html
 
 
-def _board_link(url: str) -> str:
+def _offer_link(url: str) -> str:
     if not url.startswith(("https://", "http://")):
         return ""
     return f' <a href="{html.escape(url, quote=True)}">enlace</a>'
@@ -445,11 +490,12 @@ def _board_card(card: BoardCard) -> str:
     name = html.escape(card.title or card.linkedin_id)
     company = html.escape(card.company)
     step = html.escape(NEXT_STEP_LABELS[card.next_step])
+    brief = "<br>Hoja lista" if card.brief_ready else ""
     return (
         '<div style="border:1px solid #ccc;border-radius:4px;'
         'padding:6px;margin-bottom:6px">'
-        f"<strong>{name}</strong><br>{company}{_board_link(card.url)}<br>"
-        f"Siguiente paso: {step}<br>{card.days_in_stage} días en la etapa</div>"
+        f"<strong>{name}</strong><br>{company}{_offer_link(card.url)}<br>"
+        f"Siguiente paso: {step}<br>{card.days_in_stage} días en la etapa{brief}</div>"
     )
 
 
@@ -491,3 +537,40 @@ def show_application_board() -> ApplicationBoardHtml:
         return ApplicationBoardHtml(format_application_board(board))
     except Exception as error:  # noqa: BLE001
         return ApplicationBoardHtml(f"<p>{html.escape(describe_error(error))}</p>")
+
+
+class ApplicationBriefHtml:
+    def __init__(self, html_text: str) -> None:
+        self._html = html_text
+
+    def _repr_html_(self) -> str:
+        return self._html
+
+
+def format_application_brief(prepared: PreparedBrief) -> str:
+    title = html.escape(prepared.title or prepared.linkedin_id)
+    company = html.escape(prepared.company)
+    date = prepared.generated_at.astimezone(UTC).date().isoformat()
+    parts = [
+        '<article style="font-family:sans-serif;max-width:70ch;overflow-wrap:anywhere">',
+        f"<h3>{title}</h3>",
+        f"<p>{company}{_offer_link(prepared.url)}<br>",
+        f'Generada el <time datetime="{date}">{date}</time> (UTC)</p>',
+    ]
+    for section, label in BRIEF_SECTION_LABELS.items():
+        parts.append(f"<h4>{label}</h4><ul>")
+        parts.extend(
+            f"<li>{html.escape(point)}</li>" for point in getattr(prepared, section)
+        )
+        parts.append("</ul>")
+    parts.append("</article>")
+    return "".join(parts)
+
+
+def show_application_brief(linkedin_id: str) -> ApplicationBriefHtml:
+    try:
+        _check_offer_id(linkedin_id)
+        prepared = prepare_application_brief()(PrepareApplicationBrief(linkedin_id))
+        return ApplicationBriefHtml(format_application_brief(prepared))
+    except Exception as error:  # noqa: BLE001
+        return ApplicationBriefHtml(f"<p>{html.escape(describe_error(error))}</p>")

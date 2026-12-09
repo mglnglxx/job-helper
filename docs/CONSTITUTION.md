@@ -14,7 +14,8 @@ Entran:
 - los filtros fijos de la búsqueda;
 - la puntuación de cada oferta, de 0 a 100, que job-helper calcula de forma determinista con los pesos de `scoring.rubric`, sin modelo;
 - la visita a los perfiles asociados a una oferta que encaja;
-- el seguimiento de las solicitudes que la persona marca como solicitadas en job-helper: su etapa, su siguiente paso, los recordatorios y el tablero.
+- el seguimiento de las solicitudes que la persona marca como solicitadas en job-helper, con su etapa, su siguiente paso, los recordatorios y el tablero;
+- una hoja de preparación para la primera llamada de cada solicitud.
 
 Quedan fuera:
 
@@ -36,7 +37,7 @@ Todo el código de job-helper cumple estas reglas, también el que todavía no e
 
 ## Datos personales
 
-- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil, la memoria semántica, el seguimiento de las solicitudes y el texto que la persona pega para actualizarlas quedan en la excepción doméstica (RGPD 2.2.c); el nombre de contratación queda fuera y se trata con la base del interés legítimo (RGPD 6.1.f).
+- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil, la memoria semántica, el seguimiento de las solicitudes, el texto que la persona pega para actualizarlas y las hojas de preparación quedan en la excepción doméstica (RGPD 2.2.c). El nombre de contratación se trata con la base del interés legítimo (RGPD 6.1.f).
 - **Interesados:** la persona que usa la herramienta, los reclutadores cuyos perfiles visita, las personas que LinkedIn muestra en el equipo de contratación de las ofertas que abre, y los reclutadores que escriben a la persona, cuyo nombre o correo puede venir en el texto que pega para actualizar una solicitud. Sin menores de 14 años.
 - **Categorías especiales:** no.
 - **Estado de la DPIA:** no necesaria, por uso personal y volumen bajo: pocos perfiles al día.
@@ -64,3 +65,11 @@ Al marcar una oferta como solicitada, job-helper la da de alta en el seguimiento
 Para actualizar una solicitud, la persona pega un correo o una nota que ha recibido, con una entrada oculta. Ese texto puede traer el nombre o el correo de quien lo escribió. Solo vive en memoria durante la llamada y solo llega al modelo del Ollama local, que devuelve una etapa y un siguiente paso de dos listas cerradas. No va al almacén, a un log, a la memoria semántica, a un mensaje de error ni a ningún fichero.
 
 El seguimiento y el texto pegado los trata la propia persona usuaria, en su ordenador y para su búsqueda de empleo: quedan en la excepción doméstica (RGPD 2.2.c, considerando 18). El texto pegado es correspondencia personal, y la excepción vale para él mientras se cumplan cuatro condiciones: solo llega al Ollama local, no se guarda en ningún sitio, solo sirve a la búsqueda de empleo de quien usa la herramienta y nadie más accede a él. Si se rompe una, el texto necesita la base del interés legítimo (RGPD 6.1.f) y una nota que sustituya a informar a quien lo escribió (RGPD 14.5.b), como el nombre de contratación.
+
+### Hoja de preparación
+
+La hoja sirve para preparar la primera llamada de una solicitud. El Ollama local la genera con el título, la empresa y la descripción de la oferta en la memoria semántica y el texto del perfil. El nombre de contratación no entra en la petición. Las instrucciones excluyen los nombres de personas de la hoja y la validación rechaza correos y URLs.
+
+El almacén guarda en `data/offer-state.sqlite` el ID de LinkedIn como clave, la fecha de generación en UTC y los cuatro apartados. La petición y la respuesta en bruto quedan fuera del almacén y de las trazas. La hoja se conserva hasta que la persona borra el fichero.
+
+La propia persona genera y guarda la hoja en su ordenador para su búsqueda de empleo. Se aplican las mismas condiciones de la excepción doméstica (RGPD 2.2.c) que en la memoria semántica. Los datos se procesan y se guardan en local, nadie más accede y el nombre de contratación queda fuera.
