@@ -950,10 +950,8 @@ def test_mark_offer_rejected_and_applied(
     applied = composition.mark_offer_applied("456")
 
     assert state.calls == [("rejected", "123"), ("applied", "456")]
-    assert "123" in rejected
-    assert "rejected" in rejected
-    assert "456" in applied
-    assert "applied" in applied
+    assert rejected.startswith("Oferta 123 marcada como rechazada.")
+    assert applied.startswith("Oferta 456 marcada como solicitada.")
     assert list(applications.items) == ["456"]
 
 

@@ -147,22 +147,24 @@ def _to_offer(key: str | None, href: str | None, texts: list[str]) -> JobOffer |
         link_id = re.split(r"[/?#]", href.split(JOB_LINK_MARK, 1)[1], maxsplit=1)[0]
         if link_id != linkedin_id:
             return None
-    title = texts[0].removesuffix(_VERIFIED_SUFFIX) if len(texts) > 0 else ""
+    title = texts[0] if texts else ""
     company = texts[1] if len(texts) > 1 else ""
-    location: str | None = None
-    modality = Modality.UNKNOWN
-    if len(texts) > 2:
-        location = texts[2]
+    location = texts[2] if len(texts) > 2 else ""
+    match = _MODALITY_SUFFIX.search(company)
+    if match is not None:
+        title, company, location = "", title, company
+    else:
         match = _MODALITY_SUFFIX.search(location)
-        if match:
-            modality = _MODALITIES[match.group(1).lower()]
-            location = location[: match.start()].strip() or None
+    modality = Modality.UNKNOWN
+    if match is not None:
+        modality = _MODALITIES[match.group(1).lower()]
+        location = location[: match.start()].strip()
     return JobOffer(
         linkedin_id=linkedin_id,
-        title=title,
+        title=title.removesuffix(_VERIFIED_SUFFIX),
         company=company,
         modality=modality,
         description="",
         url=f"{JOB_URL_PREFIX}{linkedin_id}",
-        location=location,
+        location=location or None,
     )

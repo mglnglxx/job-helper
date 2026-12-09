@@ -109,6 +109,8 @@ class OfferDetail:
     staffing_agency_or_consultancy: bool = False
     repost: bool = False
     hiring_contact: str | None = field(default=None, repr=False)
+    title: str | None = None
+    company: str | None = None
 
 
 OfferNotOpenedReason = Literal["offer_card_not_found", "offer_not_loaded"]

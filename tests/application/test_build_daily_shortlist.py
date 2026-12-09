@@ -441,7 +441,9 @@ def real_search(page):
     return factory
 
 
-def with_real_search(page, state, lock_store=None, writer=None, start_run=None):
+def with_real_search(
+    page, state, lock_store=None, writer=None, start_run=None, *, memory=None
+):
     return make_build_daily_shortlist(
         start_run=start_run
         or make_start_run(
@@ -452,7 +454,7 @@ def with_real_search(page, state, lock_store=None, writer=None, start_run=None):
         search_offers=real_search(page),
         profile_source=FakeProfile([]),
         offer_state=state,
-        memory=FakeMemory([]),
+        memory=memory or FakeMemory([]),
         clock=SequenceClock(),
         wait=lambda seconds: None,
     )
@@ -489,6 +491,23 @@ class FailingLocationPage(FakeSearchPage):
 
 TWO_SEARCHES = Searches(("ingeniero python", "analista datos"), ("zaragoza",), ())
 GOOD_DETAIL = OfferDetail(" ".join(TERMS[:6]))
+
+
+def test_shortlist_scores_and_remembers_title_and_company_from_detail():
+    card = dataclasses.replace(offer(1), title="")
+    detail = OfferDetail("", title=f"Ingeniera {TERMS[0]}", company="Empresa Ficticia")
+    page = FakeSearchPage([card], details={card.linkedin_id: detail})
+    memory = FakeMemory([])
+    use_case = with_real_search(page, FakeState([]), memory=memory)
+
+    result = asyncio.run(use_case(BuildDailyShortlist(make_criteria(threshold=1))))
+
+    (listed,) = result.offers
+    assert listed.score.stack_fit == 17
+    assert (listed.offer.title, listed.offer.company) == (detail.title, detail.company)
+    (record,) = memory.records
+    assert (record.title, record.company) == (detail.title, detail.company)
+    assert record.total_score == listed.score.total
 
 
 def test_failed_second_search_builds_the_list_from_the_first():

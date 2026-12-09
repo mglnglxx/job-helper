@@ -679,7 +679,10 @@ def test_prior_budget_use_reduces_searches_and_openings():
 
 
 def test_card_excluded_before_opening_is_not_opened():
-    cards = [(offer(1, company=EXCLUDED_COMPANY), offer(2))]
+    outside_location = dataclasses.replace(
+        offer(3), location="Lisboa, Portugal", modality=Modality.HYBRID
+    )
+    cards = [(offer(1, company=EXCLUDED_COMPANY), offer(2), outside_location)]
     page = FakeSearchPage(cards=cards)
     search, command, run, _, writer = build(page)
 
@@ -719,6 +722,66 @@ def test_offer_excluded_by_description_is_dropped_and_counted():
     (log,) = writer.logs
     assert log.counts.offers_opened == 2
     assert [p.linkedin_id for p in log.pages if p.kind is PageKind.OFFER] == ["1", "2"]
+
+
+def test_search_uses_card_fallback_independently_for_each_missing_detail_field():
+    title_only = dataclasses.replace(offer(1), title="")
+    company_only = offer(2)
+    no_title = dataclasses.replace(offer(3), title="")
+    page = FakeSearchPage(
+        cards=[(title_only, company_only, no_title)],
+        details={
+            "1": OfferDetail("", title="Ingeniera de datos"),
+            "2": OfferDetail("", company="Empresa Ficticia"),
+        },
+    )
+    search, command, run, _, _ = build(page)
+
+    found = execute(search, command, run)
+
+    assert [(item.title, item.company) for item in found.offers] == [
+        ("Ingeniera de datos", title_only.company),
+        (company_only.title, "Empresa Ficticia"),
+        ("", no_title.company),
+    ]
+
+
+def test_search_applies_title_exclusions_after_opening_and_counts_excluded_offers():
+    excluded_title = "Turno de noche"
+    page = FakeSearchPage(
+        cards=[
+            (
+                dataclasses.replace(
+                    offer(1), title=f"{excluded_title} COBOL con alemán"
+                ),
+                dataclasses.replace(offer(2), title=""),
+                dataclasses.replace(offer(3), title=excluded_title),
+            )
+        ],
+        details={
+            "1": OfferDetail(
+                "", title="Ingeniera de datos", company="Empresa Ficticia"
+            ),
+            "2": OfferDetail("", title=excluded_title),
+        },
+    )
+    search, command, run, _, _ = build(page)
+    exclusions = dataclasses.replace(
+        command.criteria.exclusions,
+        title_keywords=(excluded_title,),
+        technologies=("COBOL",),
+    )
+    criteria = dataclasses.replace(command.criteria, exclusions=exclusions)
+    command = dataclasses.replace(command, criteria=criteria)
+
+    found = execute(search, command, run)
+
+    assert page.opened == ["1", "2", "3"]
+    assert found.budget.offers_opened == 3
+    (result,) = found.offers
+    assert result.linkedin_id == "1"
+    assert result.title == "Ingeniera de datos"
+    assert result.company == "Empresa Ficticia"
 
 
 def test_seen_ids_are_not_opened():

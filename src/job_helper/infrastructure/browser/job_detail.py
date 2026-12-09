@@ -1,15 +1,31 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from html.parser import HTMLParser
+from itertools import takewhile
 
 from job_helper.application.ports import OfferDetail
 from job_helper.domain.text_matching import contains_term
 
 DESCRIPTION_BOX_TESTID = "expandable-text-box"
 COMPANY_KEY_PREFIX = "JobDetails_AboutTheCompany_"
+_DETAIL_PAGE_VIEW = "job-detail-page"
+_COMPANY_LINK = re.compile(r"^(?:(?:https?:)?//(?:[\w-]+\.)*linkedin\.com)?/company/")
+_LOCATION_METADATA = re.compile(
+    r"[·•]\s*.*\b(?:ago|applicants?|reposted|hace|solicitantes?|republicada)\b",
+    re.IGNORECASE,
+)
+_DETAIL_BODY_HEADINGS = (
+    "About the job",
+    "Acerca del empleo",
+    "About the company",
+    "Acerca de la empresa",
+)
 HIRING_TEAM_HEADINGS = ("Meet the hiring team", "Conoce al equipo de contratación")
+_HEADER_END_HEADINGS = {
+    heading.casefold() for heading in (*_DETAIL_BODY_HEADINGS, *HIRING_TEAM_HEADINGS)
+}
 VERIFIED_LABELS = ("Verified", "verificada")
 STAFFING_LABELS = ("Staffing and Recruiting", "agencia de selección", "consultora")
 REPOST_LABELS = ("Reposted", "republicada")
@@ -57,11 +73,11 @@ class _Node:
         self.parent = parent
         self.children: list[_Node | str] = []
 
-    def visible_text(self) -> str:
-        if self.hidden:
+    def visible_text(self, *, include: Callable[[_Node], bool] | None = None) -> str:
+        if self.hidden or (include is not None and not include(self)):
             return ""
         parts = (
-            child if isinstance(child, str) else child.visible_text()
+            child if isinstance(child, str) else child.visible_text(include=include)
             for child in self.children
         )
         return " ".join(" ".join(part for part in parts if part).split())
@@ -124,6 +140,7 @@ def parse_job_detail(html: str) -> OfferDetail:
     )
     company_text = _node_blocks(company_box) if company_box is not None else []
     outside_text = _outside_text(builder.root, description_box)
+    title, company = _read_job_header(builder.root)
     return OfferDetail(
         description="\n".join(description_blocks),
         employee_range=_employee_range(company_text),
@@ -132,6 +149,201 @@ def parse_job_detail(html: str) -> OfferDetail:
         staffing_agency_or_consultancy=_has_label(company_text, STAFFING_LABELS),
         repost=_has_label(outside_text, REPOST_LABELS),
         hiring_contact=hiring_contact,
+        title=title,
+        company=company,
+    )
+
+
+def _read_job_header(root: _Node) -> tuple[str | None, str | None]:
+    page = next(
+        (
+            node
+            for node in _header_nodes(root)
+            if _is_header_node(node)
+            and node.attributes.get("data-view-name") == _DETAIL_PAGE_VIEW
+        ),
+        None,
+    )
+    if page is None:
+        return None, None
+
+    nodes = _nodes_before_detail_body(page)
+    header = next(
+        (
+            node
+            for node in nodes
+            if node.tag == "header"
+            or node.attributes.get("role") == "banner"
+            or node.attributes.get("data-view-name") == "job-detail-header"
+        ),
+        None,
+    )
+    if header is not None:
+        nodes = _nodes_before_detail_body(header)[1:]
+
+    heading_index, heading = next(
+        (
+            (index, text)
+            for index, node in enumerate(nodes)
+            if node.tag == "h1" and (text := _header_text(node))
+        ),
+        (len(nodes), None),
+    )
+    company_search_end = len(nodes) if header is not None else heading_index
+    company_links = [
+        (index, _header_text(node))
+        for index, node in enumerate(nodes[:company_search_end])
+        if node.tag == "a" and _COMPANY_LINK.match(node.attributes.get("href") or "")
+    ]
+    if company_links:
+        index, company = next(
+            (link for link in company_links if link[1]), company_links[0]
+        )
+        company_link = nodes[index]
+        after_company_link = index + sum(
+            _is_header_node(node) for node in _header_nodes(company_link)
+        )
+        title = _first_title_block(
+            nodes[after_company_link:], header or page, follows_company=True
+        )
+        return title, company or None
+
+    if header is not None:
+        return _first_title_block(nodes, header), None
+    return heading, None
+
+
+def _nodes_before_detail_body(node: _Node) -> list[_Node]:
+    return [
+        child
+        for child in takewhile(_is_before_detail_body, _header_nodes(node))
+        if _is_header_node(child)
+    ]
+
+
+def _header_nodes(node: _Node) -> Iterator[_Node]:
+    if not _is_visible_header_node(node):
+        return
+    yield node
+    if node.tag == "button":
+        return
+    for child in node.children:
+        if isinstance(child, _Node):
+            yield from _header_nodes(child)
+
+
+def _is_header_node(node: _Node) -> bool:
+    return node.tag != "button" and _is_visible_header_node(node)
+
+
+def _is_visible_header_node(node: _Node) -> bool:
+    return (
+        not node.hidden
+        and node.tag not in {"aside", "nav", "footer"}
+        and node.attributes.get("role") != "complementary"
+    )
+
+
+def _header_text(node: _Node) -> str:
+    return node.visible_text(include=_is_header_node)
+
+
+def _is_before_detail_body(node: _Node) -> bool:
+    if node.attributes.get("data-testid") == DESCRIPTION_BOX_TESTID or (
+        node.attributes.get("componentkey") or ""
+    ).startswith(COMPANY_KEY_PREFIX):
+        return False
+    if node.tag in {"button", "div", "h2", "h3", "p"}:
+        text = node.visible_text(include=_is_visible_header_node)
+        return text.casefold() not in _HEADER_END_HEADINGS
+    return True
+
+
+def _first_title_block(
+    nodes: list[_Node], header: _Node, *, follows_company: bool = False
+) -> str | None:
+    for index, node in enumerate(nodes):
+        text = _title_block_text(node)
+        if not text:
+            continue
+        if _is_location_text(node, text, header):
+            return None
+        if (
+            follows_company
+            and node.tag == "p"
+            and not node.attributes
+            and not _has_following_location(node, nodes[index + 1 :], header)
+        ):
+            return None
+        return text
+    return None
+
+
+def _title_block_text(node: _Node) -> str:
+    if node.tag in _INLINE_TAGS:
+        return ""
+    if node.tag in {"h1", "p"}:
+        return _header_text(node)
+    return " ".join(
+        part for child in node.children if (part := _header_inline_text(child))
+    )
+
+
+def _has_following_location(
+    title: _Node, following: list[_Node], header: _Node
+) -> bool:
+    for node in following:
+        if node.parent is title.parent and (text := _header_text(node)):
+            # La LazyColumn también presenta la ubicación en un párrafo sin marcado.
+            return node.tag == "p" or _is_location_text(node, text, header)
+    return False
+
+
+def _is_location_text(node: _Node, text: str, header: _Node) -> bool:
+    return _LOCATION_METADATA.search(text) is not None or _is_location_block(
+        node, header
+    )
+
+
+def _header_inline_text(child: _Node | str) -> str:
+    if isinstance(child, str):
+        return " ".join(child.split())
+    if child.tag in _INLINE_TAGS:
+        return _header_text(child)
+    return ""
+
+
+def _is_location_block(node: _Node, header: _Node) -> bool:
+    current: _Node | None = node
+    while current is not None and current is not header:
+        if _marks_location(current):
+            return True
+        current = current.parent
+    return any(
+        _marks_location(child)
+        for child in node.children
+        if isinstance(child, _Node)
+        and child.tag in _INLINE_TAGS
+        and _is_header_node(child)
+    )
+
+
+def _marks_location(node: _Node) -> bool:
+    return (
+        node.tag == "address"
+        or any(
+            "location" in (node.attributes.get(attribute) or "").casefold()
+            for attribute in (
+                "data-view-name",
+                "data-testid",
+                "itemprop",
+                "componentkey",
+            )
+        )
+        or any(
+            contains_term(node.attributes.get("aria-label") or "", label)
+            for label in ("location", "ubicación")
+        )
     )
 
 
