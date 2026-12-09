@@ -24,6 +24,7 @@ from job_helper.application.prepare_application_brief import (
     PrepareApplicationBrief,
     PreparedBrief,
 )
+from job_helper.application.prepare_application_cv import PrepareApplicationCv
 from job_helper.application.run_log import PageKind
 from job_helper.application.start_run import StartRun
 from job_helper.domain.application_brief import BriefContent
@@ -43,9 +44,10 @@ from job_helper.domain.emergency_stop import (
 from job_helper.domain.job_offer import JobOffer, Modality
 from job_helper.domain.offer_scoring import OfferScore
 from job_helper.domain.volume_budget import VolumeBudget
+from job_helper.infrastructure.ai import ollama_cv_adapter
 from job_helper.infrastructure.ai.ollama_brief_generator import BriefGeneratorError
 from job_helper.infrastructure.ai.ollama_stage_classifier import StageClassifierError
-from job_helper.infrastructure.browser import pacing
+from job_helper.infrastructure.browser import chrome_pdf, pacing
 from job_helper.infrastructure.browser.emergency_signals import detect_emergency_signal
 from job_helper.shared.errors import DomainError, ErrorKind
 
@@ -498,6 +500,277 @@ def test_check_requirements_lists_missing_without_file_contents(
 
     assert "Ollama" in text
     assert SECRET not in text
+
+
+@pytest.mark.parametrize(
+    ("contents", "reason"),
+    [
+        (None, "not_found"),
+        (b"marca-ficticia-de-cv\xff", "unreadable"),
+        (b"# marca-ficticia-de-cv", "invalid_format"),
+    ],
+)
+def test_check_requirements_only_checks_cv_when_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents, reason
+) -> None:
+    (tmp_path / "pyproject.toml").touch()
+    if contents is not None:
+        (tmp_path / "cv.md").write_bytes(contents)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(composition, "find_missing_requirements", lambda: ())
+
+    warning = composition.check_requirements(tmp_path, include_cv=True)
+    default = composition.check_requirements(tmp_path)
+
+    assert warning.startswith(f"{reason}:")
+    assert "cv.md" in warning
+    assert "marca-ficticia-de-cv" not in warning
+    assert "listo" in default
+
+
+def test_check_requirements_accepts_valid_cv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    example = Path(__file__).resolve().parents[1] / "cv.example.md"
+    (tmp_path / "pyproject.toml").touch()
+    (tmp_path / "cv.md").write_bytes(example.read_bytes())
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(composition, "find_missing_requirements", lambda: ())
+
+    status = composition.check_requirements(tmp_path, include_cv=True)
+
+    assert "listo" in status and "CV" in status
+
+
+def test_prepare_application_cv_wires_root_cv_and_local_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ports = Mock()
+    assemble = Mock(return_value=ports.prepare)
+    cv_file = Mock(return_value=ports.cv_source)
+    adapter = Mock(return_value=ports.adapter)
+    monkeypatch.setattr(composition, "_semantic_memory", lambda: ports.memory)
+    monkeypatch.setattr(composition, "CvFile", cv_file)
+    monkeypatch.setattr(composition, "OllamaCvAdapter", adapter)
+    monkeypatch.setattr(composition, "make_prepare_application_cv", assemble)
+
+    assert (
+        composition.prepare_application_cv(publisher=ports.publisher) is ports.prepare
+    )
+
+    cv_file.assert_called_once_with(Path("cv.md"))
+    [invocation] = adapter.call_args_list
+    [settings] = invocation.args
+    assert settings.ollama_url == "http://127.0.0.1:11434"
+    assert settings.model == "qwen3:4b-instruct"
+    assemble.assert_called_once_with(
+        memory=ports.memory,
+        cv_source=ports.cv_source,
+        adapter=ports.adapter,
+        publisher=ports.publisher,
+    )
+
+
+def test_prepare_application_cv_publishes_and_regenerates_local_pair(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    master_path = project / "cv.md"
+    master = """# Alba <Prueba> & Robles
+
+Analista de datos
+alba@example.test
+
+## Professional Summary
+- Documenté los informes internos.
+- Automaticé los informes de inventario.
+
+## Professional Experience
+### Analista | Archivo & Datos (Valencia) | 2021–2025
+Colaboración con el equipo <Inventario>.
+
+- Elaboré informes para compras & ventas.
+- Mantuve el catálogo de datos.
+
+### Técnica | Taller Ficticio (Alicante) | 2018–2021
+Apoyo al equipo de operaciones.
+
+- Creé un diccionario de datos.
+- Revisé informes de compras.
+
+## Skills
+### Lenguajes & herramientas
+- Python
+- SQL
+
+### Prácticas <datos>
+- Validación de datos
+
+## Education & Languages
+- Grado en Informática & español.
+"""
+    master_path.write_text(master, encoding="utf-8")
+    memory = Mock()
+    memory.find_offer.return_value = RememberedOffer(
+        "123",
+        "Analista",
+        "Empresa Ficticia",
+        "https://example.test/123",
+        "Buscamos a alguien que prepare informes de inventario.",
+    )
+    use_memory(monkeypatch, memory)
+    verified_text = []
+
+    def chat(*, model, messages, format, **_options):
+        assert model == "qwen3:4b-instruct"
+        assert format["type"] == "object"
+        request = json.loads(messages[1]["content"])
+        if "offer" in request:
+            assert request["offer"] == {
+                "title": "Analista",
+                "company": "Empresa Ficticia",
+                "description": memory.find_offer.return_value.description,
+            }
+            response = {
+                "language": "es",
+                "headline": None,
+                "summary": [{"index": 1, "text": None}, {"index": 0, "text": None}],
+                "skills": [
+                    {"category_index": category, "index": index, "text": None}
+                    for category, index in ((0, 0), (1, 0), (0, 1))
+                ],
+                "experience": [
+                    {
+                        "index": index,
+                        "achievements": [
+                            {"index": 0, "text": None},
+                            {"index": 1, "text": None},
+                        ],
+                    }
+                    for index in (1, 0)
+                ],
+            }
+        else:
+            assert request["language"] == "es"
+            verified_text.append([item["proposed"] for item in request["fragments"]])
+            response = {
+                "checks": [
+                    {"id": item["id"], "language_ok": True, "claims_supported": True}
+                    for item in request["fragments"]
+                ]
+            }
+        return {"message": {"content": json.dumps(response)}}
+
+    fake_chat = Mock(side_effect=chat)
+    connect = Mock(return_value=fake_chat)
+    monkeypatch.setattr(ollama_cv_adapter, "make_local_ollama_chat", connect)
+
+    profiles = []
+    printed_html = []
+    chrome_path = project / "Chrome de prueba"
+    monkeypatch.setattr(composition, "CHROME_PATH", chrome_path)
+    offer_directory = project / "data" / "applications" / "123"
+
+    def run_chrome(command, *, check, timeout, **_output):
+        assert command[0] == str(chrome_path)
+        assert "--headless" in command
+        assert check is True and timeout > 0
+        (profile,) = (
+            Path(arg.removeprefix("--user-data-dir="))
+            for arg in command
+            if arg.startswith("--user-data-dir=")
+        )
+        assert profile.is_dir() and not list(profile.iterdir())
+        assert not profile.is_relative_to(project / ".job-helper")
+        profiles.append(profile)
+        (pdf,) = (
+            Path(arg.removeprefix("--print-to-pdf="))
+            for arg in command
+            if arg.startswith("--print-to-pdf=")
+        )
+        source = Path.from_uri(command[-1])
+        stage = source.parent.parent
+        assert source.parent == pdf.parent
+        assert stage.parent == offer_directory.parent
+        assert profile.parent == stage
+        assert profile != source.parent
+        for directory in (offer_directory.parent, stage, source.parent, profile):
+            assert directory.stat().st_mode & 0o777 == 0o700
+        assert source.stat().st_mode & 0o777 == 0o600
+        (profile / "archivo-temporal").touch()
+        printed_html.append(source.read_text(encoding="utf-8"))
+        pdf.write_bytes(f"%PDF-prueba {len(printed_html)}".encode())
+
+    monkeypatch.setattr(chrome_pdf.subprocess, "run", run_chrome)
+    prepare = composition.prepare_application_cv()
+    first = prepare(PrepareApplicationCv("123"))
+
+    pdf_path = offer_directory / "cv.pdf"
+    html_path = offer_directory / "cv.html"
+    assert first.linkedin_id == "123"
+    assert not first.cleanup_pending
+    assert first.pdf_path.resolve() == pdf_path
+    assert first.html == html_path.read_text(encoding="utf-8") == printed_html[0]
+    assert pdf_path.read_bytes() == b"%PDF-prueba 1"
+    assert set(offer_directory.iterdir()) == {html_path, pdf_path}
+    markup = BriefMarkup(first.html)
+    assert [tag for tag, _ in markup.tags].count("h1") == 1
+    assert [tag for tag, _ in markup.tags].count("section") == 4
+    assert {"prueba", "inventario", "datos"}.isdisjoint(tag for tag, _ in markup.tags)
+    labels = (
+        "Alba <Prueba> & Robles",
+        "Analista de datos",
+        "alba@example.test",
+        "Professional Summary",
+        "Automaticé los informes de inventario.",
+        "Documenté los informes internos.",
+        "Professional Experience",
+        "Analista",
+        "Archivo & Datos (Valencia) · 2021–2025",
+        "Colaboración con el equipo <Inventario>.",
+        "Elaboré informes para compras & ventas.",
+        "Técnica",
+        "Skills",
+        "Lenguajes & herramientas",
+        "Education & Languages",
+        "Grado en Informática & español.",
+    )
+    indexes = [markup.text.index(label) for label in labels]
+    assert indexes == sorted(indexes)
+    skill_items = markup.text[
+        markup.text.index("Skills") + 1 : markup.text.index("Education & Languages")
+    ]
+    assert [item.strip().removeprefix("· ") for item in skill_items] == [
+        "Lenguajes & herramientas",
+        "Python",
+        "Prácticas <datos>",
+        "Validación de datos",
+        "Lenguajes & herramientas",
+        "SQL",
+    ]
+    assert verified_text[0][-3:] == ["Python", "Validación de datos", "SQL"]
+
+    master_path.write_text(
+        master.replace("informes internos", "informes de logística"), encoding="utf-8"
+    )
+    second = prepare(PrepareApplicationCv("123"))
+
+    assert second.pdf_path == first.pdf_path
+    assert not second.cleanup_pending
+    assert second.html == html_path.read_text(encoding="utf-8") == printed_html[1]
+    assert "informes de logística" in second.html
+    assert "informes internos" not in second.html
+    assert pdf_path.read_bytes() == b"%PDF-prueba 2"
+    assert len(profiles) == 2 and not any(
+        profile.parent.exists() for profile in profiles
+    )
+    for html, fragments in zip(printed_html, verified_text, strict=True):
+        text = [part.strip().removeprefix("· ") for part in BriefMarkup(html).text]
+        assert [part for part in text if part in fragments] == fragments
+    assert set(offer_directory.iterdir()) == {html_path, pdf_path}
+    assert all(path.stat().st_mode & 0o777 == 0o600 for path in (html_path, pdf_path))
+    connect.assert_called_once_with("http://127.0.0.1:11434")
+    assert fake_chat.call_count == 4
+    assert memory.find_offer.call_count == 2
 
 
 class FakeConnectMemory:

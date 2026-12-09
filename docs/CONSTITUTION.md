@@ -15,7 +15,8 @@ Entran:
 - la puntuación de cada oferta, de 0 a 100, que job-helper calcula de forma determinista con los pesos de `scoring.rubric`, sin modelo;
 - la visita a los perfiles asociados a una oferta que encaja;
 - el seguimiento de las solicitudes que la persona marca como solicitadas en job-helper, con su etapa, su siguiente paso, los recordatorios y el tablero;
-- una hoja de preparación para la primera llamada de cada solicitud. La persona también puede generar la hoja para una oferta guardada en la memoria semántica antes de solicitarla.
+- una hoja de preparación para la primera llamada de cada solicitud. La persona también puede generar la hoja para una oferta guardada en la memoria semántica antes de solicitarla;
+- un CV adaptado bajo demanda a una oferta guardada en la memoria semántica, a partir del CV maestro de la persona.
 
 Quedan fuera:
 
@@ -32,12 +33,12 @@ Todo el código de job-helper cumple estas reglas, también el que todavía no e
 - **Comportamiento humano en LinkedIn.** job-helper usa el Chrome real de la persona, con su sesión: el Google Chrome instalado, visible, ni headless ni Chromium, con el perfil dedicado `.job-helper/chrome-profile` y nunca el perfil personal. Da los pasos de uno en uno, nunca en paralelo. Hace pausas al azar y dedica a cada oferta un tiempo de lectura según su longitud. Escribe letra a letra y comete algún error que luego corrige. No trabaja de madrugada ni a la misma hora cada día. Para buscar, abre por su dirección solo `https://www.linkedin.com/jobs/`; escribe solo en la caja de búsqueda y en la caja del filtro de ubicación; y hace clic en esas cajas, en los filtros de ubicación y de fecha, en «Mostrar resultados» y en las tarjetas para abrir las ofertas. Nunca construye URLs con `keywords`, `geoId` ni `f_TPR`, no inicia sesión y no escribe en ningún otro campo.
 - **Límite diario.** Siempre hay un límite diario de ofertas y otro de perfiles. Los números salen de `criteria.yaml` y cada persona los ajusta, pero el límite no se puede quitar.
 - **Freno de emergencia.** Ante un captcha, una actividad inusual o la sesión cerrada, el proceso para, deja Chrome abierto en la página donde apareció la señal, avisa y deja un bloqueo que solo la persona quita. job-helper no resuelve ni salta ninguna verificación.
-- **Los datos de la persona no salen de su ordenador.** `profile.md`, `criteria.yaml`, `.env`, `.job-helper/` y `data/` quedan fuera de git, y el repositorio solo lleva plantillas con datos inventados.
+- **Los datos de la persona no salen de su ordenador.** `profile.md`, `criteria.yaml`, `cv.md`, `.env`, `.job-helper/` y `data/` quedan fuera de git, y el repositorio solo lleva plantillas con datos inventados.
 - **Dependencias con versión exacta.** Cada dependencia de `pyproject.toml` fija una versión exacta.
 
 ## Datos personales
 
-- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil, la memoria semántica, el seguimiento de las solicitudes, el texto que la persona pega para actualizarlas y las hojas de preparación quedan en la excepción doméstica (RGPD 2.2.c). El nombre de contratación se trata con la base del interés legítimo (RGPD 6.1.f).
+- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil, la memoria semántica, el seguimiento de las solicitudes, el texto que la persona pega para actualizarlas, las hojas de preparación y la adaptación del CV quedan en la excepción doméstica bajo las condiciones de cada apartado (RGPD 2.2.c). El nombre de contratación se trata con la base del interés legítimo (RGPD 6.1.f).
 - **Interesados:** la persona que usa la herramienta, los reclutadores cuyos perfiles visita, las personas que LinkedIn muestra en el equipo de contratación de las ofertas que abre, y los reclutadores que escriben a la persona, cuyo nombre o correo puede venir en el texto que pega para actualizar una solicitud. Sin menores de 14 años.
 - **Categorías especiales:** no.
 - **Estado de la DPIA:** no necesaria, por uso personal y volumen bajo: pocos perfiles al día.
@@ -73,3 +74,13 @@ La hoja sirve para preparar la primera llamada de una solicitud. El Ollama local
 El almacén guarda en `data/offer-state.sqlite` el ID de LinkedIn como clave, la fecha de generación en UTC y los cuatro apartados. La petición y la respuesta en bruto quedan fuera del almacén y de las trazas. La hoja se conserva hasta que la persona borra el fichero.
 
 La propia persona genera y guarda la hoja en su ordenador para su búsqueda de empleo. Se aplican las mismas condiciones de la excepción doméstica (RGPD 2.2.c) que en la memoria semántica. Los datos se procesan y se guardan en local, nadie más accede y el nombre de contratación queda fuera.
+
+### CV adaptado
+
+La persona guarda el CV maestro en `cv.md`, que Git ignora. Para adaptar el CV, job-helper envía al Ollama local el título, la empresa y la descripción de la oferta guardada, junto con el titular, los puntos del resumen y los logros, las categorías y los puntos de habilidades del maestro. Para comprobar la adaptación, Ollama recibe solo el idioma de destino y los fragmentos finales con su fuente exacta y una referencia interna. El nombre, el contacto, los datos identificativos y el contexto de cada puesto, la formación y los idiomas se incorporan desde el maestro al documento final.
+
+El HTML y el PDF se generan en el ordenador de la persona, sin subir el CV. El par se guarda bajo el ID de la oferta, en `data/applications/<linkedin_id>/`, que Git ignora. Se conserva hasta que la persona lo borra o lo sustituye al regenerar el CV. La persona puede corregir el maestro y regenerar el par desde el notebook.
+
+Job-helper retira al terminar los temporales de la oferta, incluido el perfil de impresión y el par anterior cuando lo sustituye. Si falla la limpieza, avisa y vuelve a intentar retirar los restos al generar el CV para esa misma oferta. La persona también puede borrar el par y los temporales pendientes en su ordenador con job-helper detenido. El contenido, las respuestas en bruto y las rutas privadas quedan fuera de las trazas y los motivos de error de job-helper.
+
+La excepción doméstica se aplica a la preparación del CV mientras la propia persona lo procese y guarde en su ordenador, para su búsqueda de empleo y con acceso exclusivo (RGPD 2.2.c, considerando 18).

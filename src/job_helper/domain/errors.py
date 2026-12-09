@@ -42,8 +42,13 @@ _REASONS = MappingProxyType(
         ),
         "offer_not_in_memory": _Reason(
             ErrorKind.NOT_FOUND,
-            "{label} no está en la memoria de ofertas: no hay datos para preparar "
-            "su hoja.",
+            "{label} no está en la memoria de ofertas.",
+        ),
+        "invalid_offer_id": _Reason(
+            ErrorKind.VALIDATION, "El ID de LinkedIn debe contener solo dígitos ASCII."
+        ),
+        "invalid_response": _Reason(
+            ErrorKind.VALIDATION, "Ollama devolvió una adaptación de CV inválida."
         ),
     }
 )
@@ -56,6 +61,8 @@ _LABELS = frozenset(
         "application.linkedin_id",
         "application.stage",
         "application_brief.linkedin_id",
+        "application_cv.linkedin_id",
+        "application_cv.selection",
     }
 )
 

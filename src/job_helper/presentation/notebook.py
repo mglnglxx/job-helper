@@ -176,26 +176,32 @@ def make_prepare_application_interface(
     *,
     read_options: Callable[[], Awaitable[OfferOptions]],
     show_brief: Callable[[str], Awaitable[HtmlResult]],
+    show_cv: Callable[[str], Awaitable[HtmlResult]],
     describe_error: ErrorMessage,
 ) -> VBox:
     selector = _offer_selector("Oferta")
 
-    def capture() -> Awaitable[ActionResult]:
+    def capture(
+        action: Callable[[str], Awaitable[HtmlResult]],
+    ) -> Awaitable[ActionResult]:
         selection_message = (
             "Selecciona una oferta." if selector.options else NO_PREPARATION_OFFERS
         )
-        return _act_on_selected(selector.value, show_brief, selection_message)
+        return _act_on_selected(selector.value, action, selection_message)
 
-    button, output = _action("Ver hoja de preparación", capture, describe_error)
+    brief_button, brief_output = _action(
+        "Ver hoja de preparación", lambda: capture(show_brief), describe_error
+    )
+    cv_controls = _action("CV adaptado", lambda: capture(show_cv), describe_error)
 
     async def load_options() -> None:
         try:
             options = await read_options()
             _set_options(selector, options, keep_value=False)
             if not options:
-                output.append_stdout(NO_PREPARATION_OFFERS)
+                brief_output.append_stdout(NO_PREPARATION_OFFERS)
         except Exception as error:  # noqa: BLE001
-            output.append_stdout(describe_error(error))
+            brief_output.append_stdout(describe_error(error))
 
     _schedule(load_options())
-    return VBox((selector, button, output))
+    return VBox((selector, brief_button, brief_output, *cv_controls))
