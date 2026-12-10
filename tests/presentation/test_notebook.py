@@ -549,13 +549,10 @@ def cover_letter_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(composition, "_semantic_memory", lambda: memory)
 
     draft = {
-        "language": "es",
-        "greeting": "Hola, equipo de Acme",
-        "paragraphs": [
-            "Me interesa el puesto de desarrolladora en Acme. Desarrollé la API de pedidos.",
-            "Automaticé los informes semanales de incidencias. Migré los informes a PostgreSQL.",
-            "Colaboré con diseño en el equipo de producto. Podemos hablar del puesto en una llamada.",
-        ],
+        "opening": "Me interesa el puesto de desarrolladora en Acme. Desarrollé la API de pedidos.",
+        "evidence": "Automaticé los informes semanales de incidencias. Migré los informes a PostgreSQL.",
+        "how_i_work": "Colaboré con diseño en el equipo de producto.",
+        "closing": "Podemos hablar del puesto en una llamada.",
     }
     chat = Mock(return_value={"message": {"content": json.dumps(draft)}})
     connect = Mock(return_value=chat)
@@ -602,8 +599,7 @@ def test_cover_letter_button_saves_and_displays_the_selected_offer_draft(
     markdown = (tmp_path / path).read_text(encoding="utf-8")
     greeting, *paragraphs, signature = markdown.strip().split("\n\n")
     assert greeting == "Hola, equipo de Acme"
-    assert len(paragraphs) == 3
-    assert all(paragraph in markdown for paragraph in draft["paragraphs"])
+    assert paragraphs == list(draft.values())
     assert len(markdown.split()) <= 250
     assert signature == "Alba Robles Martín"
     assert not (tmp_path / "data/applications/11").exists()
@@ -718,7 +714,7 @@ def test_cover_letter_button_shows_fixed_errors_without_saving(
     elif failure == "invalid_schema":
         chat.return_value = {"message": {"content": private_marker}}
     else:
-        draft["greeting"] = private_marker
+        draft["closing"] = f"{private_marker} en alba.robles@example.com."
         chat.return_value = {"message": {"content": json.dumps(draft)}}
 
     button.click()
