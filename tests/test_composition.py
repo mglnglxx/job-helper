@@ -681,8 +681,9 @@ Apoyo al equipo de operaciones.
                 "headline": None,
                 "summary": [{"index": 1, "text": None}, {"index": 0, "text": None}],
                 "skills": [
-                    {"category_index": category, "index": index, "text": None}
-                    for category, index in ((0, 0), (1, 0), (0, 1))
+                    {"category_index": 0, "index": 0, "text": "Programación en Python"},
+                    {"category_index": 1, "index": 0, "text": None},
+                    {"category_index": 0, "index": 1, "text": "Consultas en SQL"},
                 ],
                 "experience": [
                     {
@@ -787,13 +788,13 @@ Apoyo al equipo de operaciones.
     ]
     assert [item.strip().removeprefix("· ") for item in skill_items] == [
         "Lenguajes & herramientas",
-        "Python",
+        "Programación en Python",
         "Prácticas <datos>",
         "Validación de datos",
         "Lenguajes & herramientas",
-        "SQL",
+        "Consultas en SQL",
     ]
-    assert verified_text[0][-3:] == ["Python", "Validación de datos", "SQL"]
+    assert verified_text == [["Programación en Python", "Consultas en SQL"]]
 
     master_path.write_text(
         master.replace("informes internos", "informes de logística"), encoding="utf-8"

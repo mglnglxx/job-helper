@@ -322,7 +322,6 @@ def test_sends_only_resolved_fragment_pairs_for_verification(ports):
     )
     assert [(item["proposed"], item["source"]) for item in fragments] == [
         ("Desarrolladora backend con Python", MASTER.headline),
-        ("PostgreSQL", "PostgreSQL"),
         ("Integración continua", "Continuous integration"),
         ("Desarrollo de API con Python", "API development with Python"),
         ("Documenté el proceso de despliegue", "Documented the deployment process"),
@@ -335,7 +334,6 @@ def test_sends_only_resolved_fragment_pairs_for_verification(ports):
         ("Documenté el proceso de despliegue", "Documented the deployment process"),
         ("Reduje el tiempo de compilación en 35%", "Reduced build time by 35%"),
         ("Integración continua", "Continuous integration"),
-        ("PostgreSQL", "PostgreSQL"),
         ("Pruebas automatizadas", "Automated testing"),
     ]
     position = MASTER.experience[0]
@@ -676,6 +674,43 @@ def localized_selection(language, summary_text):
     )
 
 
+def test_publishes_exact_copy_without_sending_it_to_verification(ports):
+    source = "Take part in sales."
+    rewrite = "Cut build time by 20%"
+    use_offer_language(ports, "en", source)
+    selected = localized_selection("en", source)
+    selected["experience"][0] = role(0, point(0, rewrite), point(1))
+
+    def verify(payload):
+        return {
+            "checks": [
+                check(fragment["id"], claims_supported=fragment["proposed"] != source)
+                for fragment in payload["fragments"]
+            ]
+        }
+
+    respond(ports, selected, verify)
+
+    prepare(ports)
+
+    _, verification = ports.chat.call_args_list
+    payload = json.loads(verification.kwargs["messages"][1]["content"])
+    assert payload == {
+        "language": "en",
+        "fragments": [
+            {
+                "id": 0,
+                "source": MASTER.experience[0].achievements[0],
+                "proposed": rewrite,
+            }
+        ],
+    }
+    [publication] = ports.publisher.publish_cv.call_args_list
+    adapted = publication.args[1]
+    assert adapted.summary == (source,)
+    assert adapted.experience[0].achievements[0] == rewrite
+
+
 def test_accepts_grounded_english_rewrite(ports):
     source = "Pruebas automatizadas"
     translation = "Automated testing"
@@ -710,15 +745,92 @@ def test_faithful_translation_is_published_in_offer_language(ports, offer_langua
     assert ports.publisher.publish_cv.call_args.args[1].summary == (translation,)
 
 
-@pytest.mark.parametrize("copy_source", [True, False], ids=["null", "texto-explicito"])
-def test_untranslated_prose_in_other_language_is_not_published(
-    ports, offer_language, copy_source
+@pytest.mark.parametrize(
+    ("language", "source", "translation"),
+    [
+        pytest.param(
+            "es",
+            "Worked with 200+ clients on 50,752 orders",
+            "Trabajé con más de 200 clientes en 50.752 pedidos",
+            id="spanish-thousands-point",
+        ),
+        pytest.param(
+            "es",
+            "Worked with 200+ clients on 50,752 orders",
+            "Trabajé con 200 o más clientes en 50 752 pedidos",
+            id="spanish-thousands-space",
+        ),
+        pytest.param(
+            "en",
+            "Trabajé con más de 200 clientes en 50.752 pedidos",
+            "Worked with over 200 clients on 50752 orders",
+            id="english-ungrouped",
+        ),
+        pytest.param(
+            "en",
+            "Trabajé con más de 200 clientes en 50 752 pedidos",
+            "Worked with 200+ clients on 50,752 orders",
+            id="english-thousands-comma",
+        ),
+    ],
+)
+def test_publishes_translation_with_localized_numbers(
+    ports, language, source, translation
 ):
-    language, source, _ = offer_language
+    use_offer_language(ports, language, source)
     respond(
         ports,
-        localized_selection(language, None if copy_source else source),
-        verify_pair(language, source, source, language_ok=False),
+        localized_selection(language, translation),
+        verify_pair(language, source, translation),
+    )
+
+    prepare(ports)
+
+    assert ports.chat.call_count == 2
+    assert ports.publisher.publish_cv.call_args.args[1].summary == (translation,)
+
+
+@pytest.mark.parametrize(
+    "translation",
+    [
+        pytest.param(
+            "Trabajé con más de 300 clientes en 50.752 pedidos", id="changed-count"
+        ),
+        pytest.param(
+            "Trabajé con más de 200 clientes en 50.753 pedidos", id="changed-thousands"
+        ),
+        pytest.param(
+            "Trabajé con más de 200 clientes en 50.75 pedidos", id="incomplete-group"
+        ),
+    ],
+)
+def test_rejects_changed_localized_numbers_before_verification(ports, translation):
+    use_offer_language(ports, "es", "Worked with 200+ clients on 50,752 orders")
+    respond(ports, localized_selection("es", translation))
+
+    with pytest.raises(DomainError) as raised:
+        prepare(ports)
+
+    assert raised.value.code == "application_cv.selection.invalid_response"
+    ports.chat.assert_called_once()
+    ports.publisher.publish_cv.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda text: text + ".", id="puntuacion"),
+        pytest.param(str.upper, id="mayusculas"),
+        pytest.param(lambda text: text.replace(" ", "  ", 1), id="espacio-interno"),
+    ],
+)
+def test_reformulation_in_other_language_is_not_published(ports, offer_language, edit):
+    language, source, _ = offer_language
+    rewrite = edit(source)
+    respond(
+        ports,
+        localized_selection(language, rewrite),
+        verify_pair(language, source, rewrite, language_ok=False),
     )
 
     with pytest.raises(CvAdapterError) as raised:
@@ -730,25 +842,35 @@ def test_untranslated_prose_in_other_language_is_not_published(
 
 
 @pytest.mark.parametrize(
-    ("language", "source"),
+    ("language", "source", "proposed"),
     [
-        ("es", "Supervisé la revisión de inventarios"),
-        ("en", "Reviewed the warehouse inventory"),
-        ("es", "PostgreSQL"),
+        pytest.param("es", "Supervisé la revisión de inventarios", None, id="null"),
+        pytest.param(
+            "en", "Take part in sales.", "Take part in sales.", id="explicito"
+        ),
+        pytest.param(
+            "es", " PostgreSQL\t", " \tPostgreSQL  ", id="espacios-exteriores"
+        ),
     ],
 )
-def test_publishes_confirmed_copy_in_target_language_or_neutral(
-    ports, language, source
+def test_publishes_exact_copies_without_calling_verifier(
+    ports, language, source, proposed
 ):
     use_offer_language(ports, language, source)
-    selected = localized_selection(language, None)
-    selected["skills"] = [skill(0, 0)]
-    respond(ports, selected, verify_pair(language, source, source))
+    selected = selection(
+        language=language,
+        headline=None,
+        summary=[point(0, proposed)],
+        skills=[skill(0, 0)],
+        experience=[role(0, point(0), point(1)), role(1, point(0), point(1))],
+    )
+    respond(ports, selected)
 
     prepare(ports)
 
-    assert ports.chat.call_count == 2
-    assert ports.publisher.publish_cv.call_args.args[1].summary == (source,)
+    ports.chat.assert_called_once()
+    ports.publisher.publish_cv.assert_called_once()
+    assert ports.publisher.publish_cv.call_args.args[1].summary == (source.strip(),)
 
 
 @pytest.mark.parametrize(

@@ -56,7 +56,15 @@ def make_prepare_application_cv(
             )
         )
         adapted = adapt_master_cv(master, selected)
-        adapter.verify_cv(CvVerificationRequest(selected.language, adapted.fragments))
+        fragments_to_verify = tuple(
+            fragment
+            for fragment in adapted.fragments
+            if fragment.proposed.strip() != fragment.source.strip()
+        )
+        if fragments_to_verify:
+            adapter.verify_cv(
+                CvVerificationRequest(selected.language, fragments_to_verify)
+            )
         published = publisher.publish_cv(linkedin_id, adapted.cv)
         return PreparedCv(
             linkedin_id, published.html, published.pdf_path, published.cleanup_pending

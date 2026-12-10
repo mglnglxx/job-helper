@@ -25,6 +25,10 @@ _QUANTITY = re.compile(
     rf"(?:[{_QUANTITY_SPACES}]*(?P<suffix>{_QUANTITY_SYMBOL})(?!\d))?"
 )
 _NORMALIZE_QUANTITY_SPACES = str.maketrans("\u00a0\u2009\u202f", "   ")
+_CV_GROUPED_NUMBER = re.compile(
+    r"(?P<integer>\d{1,3}(?P<separator>[., ])\d{3}(?:(?P=separator)\d{3})*)"
+    r"(?P<fraction>(?!(?P=separator))[.,]\d+)?"
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -151,6 +155,17 @@ def digit_quantities(text: str) -> Counter[tuple[str, str, str]]:
     )
 
 
+def _cv_digit_quantities(text: str) -> Counter[tuple[str, str, str]]:
+    quantities: Counter[tuple[str, str, str]] = Counter()
+    for (number, sign, symbol), count in digit_quantities(text).items():
+        grouped = _CV_GROUPED_NUMBER.fullmatch(number)
+        if grouped:
+            integer = grouped["integer"].replace(grouped["separator"], "")
+            number = integer + (grouped["fraction"] or "")
+        quantities[number, sign, symbol] += count
+    return quantities
+
+
 def _resolve_point(source: str, text: str | None) -> CvVerificationFragment:
     if text is None:
         return CvVerificationFragment(source, source)
@@ -158,7 +173,7 @@ def _resolve_point(source: str, text: str | None) -> CvVerificationFragment:
         not isinstance(text, str)
         or not text.strip()
         or len(text.splitlines()) != 1
-        or digit_quantities(text) - digit_quantities(source)
+        or _cv_digit_quantities(text) - _cv_digit_quantities(source)
     ):
         fail("application_cv.selection", "invalid_response")
     return CvVerificationFragment(text.strip(), source)
