@@ -79,7 +79,7 @@ La propia persona genera y guarda la hoja en su ordenador para su búsqueda de e
 
 ### CV adaptado
 
-La persona guarda el CV maestro en `cv.md`, que Git ignora. Para adaptar el CV, job-helper envía al Ollama local el título, la empresa y la descripción de la oferta guardada, junto con el titular, los puntos del resumen y los logros, las categorías y los puntos de habilidades del maestro. Para comprobar la adaptación, Ollama recibe solo el idioma de destino y los fragmentos finales con su fuente exacta y una referencia interna. El nombre, el contacto, los datos identificativos y el contexto de cada puesto, la formación y los idiomas se incorporan desde el maestro al documento final.
+La persona guarda el CV maestro en `cv.md`, que Git ignora. Para adaptar el CV, job-helper envía al Ollama local el título, la empresa y la descripción de la oferta guardada, junto con el titular, los puntos del resumen y los logros, las categorías y los puntos de habilidades del maestro. Para comprobar la adaptación, Ollama recibe el idioma de destino y solo los fragmentos reformulados o traducidos, cada uno con su fuente exacta y una referencia interna. Si todos los fragmentos coinciden con sus fuentes al quitar los espacios de los extremos, job-helper omite esa llamada. El nombre, el contacto, los datos identificativos y el contexto de cada puesto, la formación y los idiomas se incorporan desde el maestro al documento final.
 
 El HTML y el PDF se generan en el ordenador de la persona, sin subir el CV. El par se guarda bajo el ID de la oferta, en `data/applications/<linkedin_id>/`, que Git ignora. Se conserva hasta que la persona lo borra o lo sustituye al regenerar el CV. La persona puede corregir el maestro y regenerar el par desde el notebook.
 

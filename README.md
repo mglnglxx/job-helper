@@ -243,7 +243,7 @@ En `prepare_application.ipynb`, elige por título y empresa una oferta guardada 
 
 #### CV adaptado
 
-Pulsa «CV adaptado». El notebook comprueba que la oferta siga en la memoria al pulsar el botón.
+Pulsa «CV adaptado». El notebook comprueba que la oferta siga en la memoria al pulsar el botón. El CV sale en inglés, sea cual sea el idioma de la oferta, y lleva todas las habilidades del maestro.
 
 Al terminar, el notebook muestra la vista previa HTML y la ruta del PDF. Los archivos quedan en `data/applications/<linkedin_id>/cv.html` y `data/applications/<linkedin_id>/cv.pdf`. Si editas el [CV maestro](#cv-maestro), vuelve a pulsar «CV adaptado» para sustituir ambos archivos juntos.
 

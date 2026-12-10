@@ -43,7 +43,7 @@ class CvDocument(Protocol):
 
 
 _DOCUMENT_START = """<!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -95,9 +95,12 @@ def _position_html(position: CvPosition) -> str:
 
 def render_cv_html(cv: CvDocument) -> str:
     experience = "".join(_position_html(position) for position in cv.experience)
+    skills_by_category: dict[str, list[str]] = {}
+    for point in cv.skills:
+        skills_by_category.setdefault(point.category, []).append(point.text)
     skills = "".join(
-        f"<li><strong>{escape(point.category)}</strong> · {escape(point.text)}</li>"
-        for point in cv.skills
+        f"<li><strong>{escape(category)}</strong> · {escape(', '.join(points))}</li>"
+        for category, points in skills_by_category.items()
     )
     return (
         f"{_DOCUMENT_START}"

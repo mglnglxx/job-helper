@@ -10,6 +10,7 @@ MIN_ACHIEVEMENTS = 2
 MAX_ACHIEVEMENTS = 4
 CvLanguage = Literal["es", "en"]
 CV_LANGUAGES = ("es", "en")
+CV_ADAPTATION_LANGUAGE = "en"
 HeadlineSection = Literal["headline", "summary", "skills", "experience"]
 HEADLINE_SECTIONS = ("headline", "summary", "skills", "experience")
 
@@ -25,6 +26,13 @@ _QUANTITY = re.compile(
     rf"(?:[{_QUANTITY_SPACES}]*(?P<suffix>{_QUANTITY_SYMBOL})(?!\d))?"
 )
 _NORMALIZE_QUANTITY_SPACES = str.maketrans("\u00a0\u2009\u202f", "   ")
+_CV_GROUPED_NUMBER = re.compile(
+    r"(?P<integer>\d{1,3}(?P<separator>[., ])\d{3}(?:(?P=separator)\d{3})*)"
+    r"(?P<fraction>(?!(?P=separator))[.,]\d+)?"
+)
+_SKILL_SEPARATOR = re.compile(
+    r" \| |(?<!\d),|,(?!\d)|(?<!\S)(?:y|and)(?!\S)", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -116,6 +124,7 @@ class CvSelection:
 class CvVerificationFragment:
     proposed: str
     source: str
+    skill_index: int | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -151,17 +160,35 @@ def digit_quantities(text: str) -> Counter[tuple[str, str, str]]:
     )
 
 
-def _resolve_point(source: str, text: str | None) -> CvVerificationFragment:
+def _cv_digit_quantities(text: str) -> Counter[tuple[str, str, str]]:
+    quantities: Counter[tuple[str, str, str]] = Counter()
+    for (number, sign, symbol), count in digit_quantities(text).items():
+        grouped = _CV_GROUPED_NUMBER.fullmatch(number)
+        if grouped:
+            integer = grouped["integer"].replace(grouped["separator"], "")
+            number = integer + (grouped["fraction"] or "")
+        quantities[number, sign, symbol] += count
+    return quantities
+
+
+def _skill_item_count(text: str) -> int:
+    return sum(bool(item.strip()) for item in _SKILL_SEPARATOR.split(text))
+
+
+def _resolve_point(
+    source: str, text: str | None, *, skill_index: int | None = None
+) -> CvVerificationFragment:
     if text is None:
-        return CvVerificationFragment(source, source)
-    if (
-        not isinstance(text, str)
-        or not text.strip()
-        or len(text.splitlines()) != 1
-        or digit_quantities(text) - digit_quantities(source)
-    ):
+        return CvVerificationFragment(source, source, skill_index)
+    if not isinstance(text, str) or not text.strip() or len(text.splitlines()) != 1:
         fail("application_cv.selection", "invalid_response")
-    return CvVerificationFragment(text.strip(), source)
+    if skill_index is not None and (
+        " | " in text or _skill_item_count(text) > _skill_item_count(source)
+    ):
+        return CvVerificationFragment(source, source, skill_index)
+    if _cv_digit_quantities(text) - _cv_digit_quantities(source):
+        fail("application_cv.selection", "invalid_response")
+    return CvVerificationFragment(text.strip(), source, skill_index)
 
 
 def _at[T](items: tuple[T, ...], index: int | None) -> T:
@@ -184,13 +211,19 @@ def _resolve_skills(
     categories: tuple[CvSkillCategory, ...], selected: tuple[SkillSelection, ...]
 ) -> tuple[tuple[str, CvVerificationFragment], ...]:
     keys = {(point.category_index, point.index) for point in selected}
-    if not selected or len(keys) != len(selected):
+    if len(keys) != len(selected):
         fail("application_cv.selection", "invalid_response")
     ordered = []
-    for point in selected:
+    for skill_index, point in enumerate(selected):
         category = _at(categories, point.category_index)
         source = _at(category.points, point.index)
-        ordered.append((category.name, _resolve_point(source, point.text)))
+        fragment = _resolve_point(source, point.text, skill_index=skill_index)
+        ordered.append((category.name, fragment))
+    for category_index, category in enumerate(categories):
+        for index, source in enumerate(category.points):
+            if (category_index, index) not in keys:
+                fragment = _resolve_point(source, None, skill_index=len(ordered))
+                ordered.append((category.name, fragment))
     return tuple(ordered)
 
 
@@ -216,43 +249,58 @@ def _resolve_experience(
     return tuple(resolved[index] for index in range(len(experience)))
 
 
-def _headline_source(master: MasterCv, reference: HeadlineReference) -> str:
+def _optional_at[T](items: tuple[T, ...], index: int | None) -> T | None:
+    if type(index) is not int or not 0 <= index < len(items):
+        return None
+    return items[index]
+
+
+def _headline_source(master: MasterCv, reference: HeadlineReference) -> str | None:
     if reference.section == "skills":
-        category = _at(master.skills, reference.group_index)
-        return _at(category.points, reference.index)
+        category = _optional_at(master.skills, reference.group_index)
+        return (
+            None if category is None else _optional_at(category.points, reference.index)
+        )
     if reference.section == "experience":
-        position = _at(master.experience, reference.group_index)
-        return _at(position.achievements, reference.index)
-    if reference.group_index is None:
-        if reference.section == "headline":
-            return _at((master.headline,), reference.index)
-        if reference.section == "summary":
-            return _at(master.summary, reference.index)
-    fail("application_cv.selection", "invalid_response")
+        position = _optional_at(master.experience, reference.group_index)
+        if position is None:
+            return None
+        return _optional_at(position.achievements, reference.index)
+    if reference.group_index is not None:
+        return None
+    if reference.section == "headline":
+        return _optional_at((master.headline,), reference.index)
+    if reference.section == "summary":
+        return _optional_at(master.summary, reference.index)
+    return None
 
 
 def _resolve_headline(
     master: MasterCv, selected: HeadlineSelection | None
 ) -> tuple[CvVerificationFragment, ...]:
+    original = (_resolve_point(master.headline, None),)
     if selected is None:
-        return (_resolve_point(master.headline, None),)
+        return original
     if not isinstance(selected.text, str):
         fail("application_cv.selection", "invalid_response")
     fragments = selected.text.split(" | ")
+    sources = tuple(_headline_source(master, ref) for ref in selected.sources)
+    # A 4B model often miscites headline sources; the original headline is still valid.
     if (
-        not selected.sources
-        or len(fragments) != len(selected.sources)
+        not sources
+        or None in sources
+        or len(fragments) != len(sources)
         or len(set(selected.sources)) != len(selected.sources)
     ):
-        fail("application_cv.selection", "invalid_response")
+        return original
     return tuple(
-        _resolve_point(_headline_source(master, reference), fragment)
-        for reference, fragment in zip(selected.sources, fragments, strict=True)
+        _resolve_point(source, fragment)
+        for source, fragment in zip(sources, fragments, strict=True)
     )
 
 
 def adapt_master_cv(master: MasterCv, selected: CvSelection) -> CvAdaptation:
-    if selected.language not in CV_LANGUAGES:
+    if selected.language != CV_ADAPTATION_LANGUAGE:
         fail("application_cv.selection", "invalid_response")
     headline = _resolve_headline(master, selected.headline)
     summary = _resolve_points(master.summary, selected.summary)

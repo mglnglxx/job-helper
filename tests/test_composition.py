@@ -644,12 +644,12 @@ Apoyo al equipo de operaciones.
 - Revisé informes de compras.
 
 ## Skills
-### Lenguajes & herramientas
+### Prácticas <datos>
+- Validación de <datos> & controles
+
+### Tecnologías & herramientas
 - Python
 - SQL
-
-### Prácticas <datos>
-- Validación de datos
 
 ## Education & Languages
 - Grado en Informática & español.
@@ -677,12 +677,13 @@ Apoyo al equipo de operaciones.
                 "description": memory.find_offer.return_value.description,
             }
             response = {
-                "language": "es",
+                "language": "en",
                 "headline": None,
                 "summary": [{"index": 1, "text": None}, {"index": 0, "text": None}],
                 "skills": [
-                    {"category_index": category, "index": index, "text": None}
-                    for category, index in ((0, 0), (1, 0), (0, 1))
+                    {"category_index": 1, "index": 1, "text": "SQL queries"},
+                    {"category_index": 0, "index": 0, "text": None},
+                    {"category_index": 1, "index": 0, "text": "Python programming"},
                 ],
                 "experience": [
                     {
@@ -696,11 +697,15 @@ Apoyo al equipo de operaciones.
                 ],
             }
         else:
-            assert request["language"] == "es"
+            assert request["language"] == "en"
             verified_text.append([item["proposed"] for item in request["fragments"]])
             response = {
                 "checks": [
-                    {"id": item["id"], "language_ok": True, "claims_supported": True}
+                    {
+                        "id": item["id"],
+                        "language_ok": True,
+                        "claims_supported": item["source"] != "Python",
+                    }
                     for item in request["fragments"]
                 ]
             }
@@ -776,24 +781,14 @@ Apoyo al equipo de operaciones.
         "Elaboré informes para compras & ventas.",
         "Técnica",
         "Skills",
-        "Lenguajes & herramientas",
+        "Tecnologías & herramientas",
         "Education & Languages",
         "Grado en Informática & español.",
     )
     indexes = [markup.text.index(label) for label in labels]
     assert indexes == sorted(indexes)
-    skill_items = markup.text[
-        markup.text.index("Skills") + 1 : markup.text.index("Education & Languages")
-    ]
-    assert [item.strip().removeprefix("· ") for item in skill_items] == [
-        "Lenguajes & herramientas",
-        "Python",
-        "Prácticas <datos>",
-        "Validación de datos",
-        "Lenguajes & herramientas",
-        "SQL",
-    ]
-    assert verified_text[0][-3:] == ["Python", "Validación de datos", "SQL"]
+    expected_rewrites = ["SQL queries", "Python programming"]
+    assert verified_text == [expected_rewrites]
 
     master_path.write_text(
         master.replace("informes internos", "informes de logística"), encoding="utf-8"
@@ -809,9 +804,17 @@ Apoyo al equipo de operaciones.
     assert len(profiles) == 2 and not any(
         profile.parent.exists() for profile in profiles
     )
-    for html, fragments in zip(printed_html, verified_text, strict=True):
-        text = [part.strip().removeprefix("· ") for part in BriefMarkup(html).text]
-        assert [part for part in text if part in fragments] == fragments
+    assert verified_text == [expected_rewrites, expected_rewrites]
+    for html in printed_html:
+        _, _, section = html.partition("Skills</h2>")
+        skills = BriefMarkup(section.partition("</section>")[0])
+        assert [tag for tag, _ in skills.tags].count("li") == 2
+        assert [item.strip().removeprefix("· ") for item in skills.text] == [
+            "Tecnologías & herramientas",
+            "SQL queries, Python",
+            "Prácticas <datos>",
+            "Validación de <datos> & controles",
+        ]
     assert set(offer_directory.iterdir()) == {html_path, pdf_path}
     assert all(path.stat().st_mode & 0o777 == 0o600 for path in (html_path, pdf_path))
     connect.assert_called_once_with("http://127.0.0.1:11434")

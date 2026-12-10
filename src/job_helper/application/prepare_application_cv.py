@@ -1,16 +1,23 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from job_helper.application.ports import (
     CvAdaptationRequest,
     CvAdapter,
+    CvAdapterError,
     CvPublisher,
     CvSource,
     CvVerificationRequest,
     SemanticMemory,
 )
-from job_helper.domain.application_cv import adapt_master_cv, is_valid_cv_offer_id
+from job_helper.domain.application_cv import (
+    CV_ADAPTATION_LANGUAGE,
+    AdaptedCv,
+    CvVerificationFragment,
+    adapt_master_cv,
+    is_valid_cv_offer_id,
+)
 from job_helper.domain.errors import fail
 
 
@@ -25,6 +32,23 @@ class PreparedCv:
     html: str
     pdf_path: Path
     cleanup_pending: bool = False
+
+
+def _restore_rejected_skills(
+    cv: AdaptedCv,
+    fragments: tuple[CvVerificationFragment, ...],
+    rejected_ids: frozenset[int],
+) -> AdaptedCv:
+    if not rejected_ids:
+        return cv
+    skills = list(cv.skills)
+    for fragment_id in rejected_ids:
+        fragment = fragments[fragment_id]
+        index = fragment.skill_index
+        if index is None:
+            raise CvAdapterError("invalid_response")
+        skills[index] = replace(skills[index], text=fragment.source)
+    return replace(cv, skills=tuple(skills))
 
 
 def make_prepare_application_cv(
@@ -56,8 +80,18 @@ def make_prepare_application_cv(
             )
         )
         adapted = adapt_master_cv(master, selected)
-        adapter.verify_cv(CvVerificationRequest(selected.language, adapted.fragments))
-        published = publisher.publish_cv(linkedin_id, adapted.cv)
+        cv = adapted.cv
+        fragments_to_verify = tuple(
+            fragment
+            for fragment in adapted.fragments
+            if fragment.proposed.strip() != fragment.source.strip()
+        )
+        if fragments_to_verify:
+            rejected_ids = adapter.verify_cv(
+                CvVerificationRequest(CV_ADAPTATION_LANGUAGE, fragments_to_verify)
+            )
+            cv = _restore_rejected_skills(cv, fragments_to_verify, rejected_ids)
+        published = publisher.publish_cv(linkedin_id, cv)
         return PreparedCv(
             linkedin_id, published.html, published.pdf_path, published.cleanup_pending
         )
