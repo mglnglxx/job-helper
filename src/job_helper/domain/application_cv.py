@@ -244,8 +244,12 @@ def _resolve_experience(
         ) != len(achievements):
             fail("application_cv.selection", "invalid_response")
         resolved[selection.index] = achievements
-    if len(resolved) != len(experience):
-        fail("application_cv.selection", "invalid_response")
+    for index, position in enumerate(experience):
+        if index not in resolved:
+            resolved[index] = tuple(
+                _resolve_point(source, None)
+                for source in position.achievements[:MIN_ACHIEVEMENTS]
+            )
     return tuple(resolved[index] for index in range(len(experience)))
 
 
