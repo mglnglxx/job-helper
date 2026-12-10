@@ -16,12 +16,14 @@ Entran:
 - la visita a los perfiles asociados a una oferta que encaja;
 - el seguimiento de las solicitudes que la persona marca como solicitadas en job-helper, con su etapa, su siguiente paso, los recordatorios y el tablero;
 - una hoja de preparación para la primera llamada de cada solicitud. La persona también puede generar la hoja para una oferta guardada en la memoria semántica antes de solicitarla;
-- un CV adaptado bajo demanda a una oferta guardada en la memoria semántica, a partir del CV maestro de la persona.
+- un CV adaptado bajo demanda a una oferta guardada en la memoria semántica, a partir del CV maestro de la persona;
+- un borrador local de carta de presentación bajo demanda para una oferta guardada en la memoria semántica. La persona lo revisa, lo edita y decide si lo envía por su cuenta.
 
 Quedan fuera:
 
 - los posts y los mensajes de LinkedIn;
-- el envío de candidaturas;
+- la redacción de correos y mensajes a reclutadores;
+- el envío de candidaturas y comunicaciones;
 - otras webs de empleo;
 - la ejecución programada: por ahora job-helper se lanza a mano.
 
@@ -38,7 +40,7 @@ Todo el código de job-helper cumple estas reglas, también el que todavía no e
 
 ## Datos personales
 
-- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil, la memoria semántica, el seguimiento de las solicitudes, el texto que la persona pega para actualizarlas, las hojas de preparación y la adaptación del CV quedan en la excepción doméstica bajo las condiciones de cada apartado (RGPD 2.2.c). El nombre de contratación se trata con la base del interés legítimo (RGPD 6.1.f).
+- **Rol en el tratamiento:** responsable. El estado de las ofertas, el perfil, la memoria semántica, el seguimiento de las solicitudes, el texto que la persona pega para actualizarlas, las hojas de preparación, la adaptación del CV y los borradores de carta de presentación quedan en la excepción doméstica bajo las condiciones de cada apartado (RGPD 2.2.c). El nombre de contratación se trata con la base del interés legítimo (RGPD 6.1.f).
 - **Interesados:** la persona que usa la herramienta, los reclutadores cuyos perfiles visita, las personas que LinkedIn muestra en el equipo de contratación de las ofertas que abre, y los reclutadores que escriben a la persona, cuyo nombre o correo puede venir en el texto que pega para actualizar una solicitud. Sin menores de 14 años.
 - **Categorías especiales:** no.
 - **Estado de la DPIA:** no necesaria, por uso personal y volumen bajo: pocos perfiles al día.
@@ -84,3 +86,13 @@ El HTML y el PDF se generan en el ordenador de la persona, sin subir el CV. El p
 Job-helper retira al terminar los temporales de la oferta, incluido el perfil de impresión y el par anterior cuando lo sustituye. Si falla la limpieza, avisa y vuelve a intentar retirar los restos al generar el CV para esa misma oferta. La persona también puede borrar el par y los temporales pendientes en su ordenador con job-helper detenido. El contenido, las respuestas en bruto y las rutas privadas quedan fuera de las trazas y los motivos de error de job-helper.
 
 La excepción doméstica se aplica a la preparación del CV mientras la propia persona lo procese y guarde en su ordenador, para su búsqueda de empleo y con acceso exclusivo (RGPD 2.2.c, considerando 18).
+
+### Carta de presentación
+
+A petición de la persona, job-helper envía al Ollama local el título, la empresa y la descripción de la oferta guardada, el perfil y el texto del CV adaptado de esa oferta. Si falta el HTML del CV adaptado, usa el contenido del CV maestro. Excluye el nombre de contratación y el contacto del CV. Job-helper toma el nombre de la firma del maestro y lo añade al borrador validado.
+
+El borrador queda en `data/applications/<linkedin_id>/cover_letter.md`, en el ordenador de la persona y con permisos restrictivos. Se conserva hasta que la persona lo sustituye, lo borra o retira sus datos locales. Puede consultar, copiar, editar y borrar el archivo desde su ordenador. Si un fallo o una interrupción al regenerar el CV deja la carta en el directorio temporal privado de la oferta, job-helper la conserva allí hasta que pueda devolverla a su ruta habitual.
+
+Las entradas y la respuesta en bruto quedan en el proceso y en Ollama local. Job-helper excluye el contenido de los logs, errores, trazas y memoria semántica. La vista muestra el borrador durante la sesión. Para quitar la salida y el estado de los widgets del notebook guardado, sigue [Guardar los notebooks limpios](../README.md#guardar-los-notebooks-limpios).
+
+La excepción doméstica se aplica mientras la persona genere y guarde la carta en su ordenador para su propia búsqueda de empleo y con acceso exclusivo (RGPD 2.2.c, considerando 18).

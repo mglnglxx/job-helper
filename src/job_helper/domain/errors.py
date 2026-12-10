@@ -50,6 +50,12 @@ _REASONS = MappingProxyType(
         "invalid_response": _Reason(
             ErrorKind.VALIDATION, "Ollama devolvió una adaptación de CV inválida."
         ),
+        "invalid_cover_letter": _Reason(
+            ErrorKind.VALIDATION, "Ollama devolvió una carta de presentación inválida."
+        ),
+        "replacement_required": _Reason(
+            ErrorKind.CONFLICT, "Confirma el reemplazo de la carta de esta oferta."
+        ),
     }
 )
 
@@ -63,6 +69,8 @@ _LABELS = frozenset(
         "application_brief.linkedin_id",
         "application_cv.linkedin_id",
         "application_cv.selection",
+        "cover_letter.linkedin_id",
+        "cover_letter.draft",
     }
 )
 

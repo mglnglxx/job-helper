@@ -25,6 +25,11 @@ from job_helper.application.prepare_application_brief import (
     PreparedBrief,
 )
 from job_helper.application.prepare_application_cv import PrepareApplicationCv
+from job_helper.application.prepare_cover_letter import (
+    CoverLetterProfileError,
+    PrepareCoverLetter,
+    PreparedCoverLetter,
+)
 from job_helper.application.run_log import PageKind
 from job_helper.application.start_run import StartRun
 from job_helper.domain.application_brief import BriefContent
@@ -49,6 +54,7 @@ from job_helper.infrastructure.ai.ollama_brief_generator import BriefGeneratorEr
 from job_helper.infrastructure.ai.ollama_stage_classifier import StageClassifierError
 from job_helper.infrastructure.browser import chrome_pdf, pacing
 from job_helper.infrastructure.browser.emergency_signals import detect_emergency_signal
+from job_helper.infrastructure.storage.cover_letter_files import CoverLetterFileError
 from job_helper.shared.errors import DomainError, ErrorKind
 
 
@@ -569,6 +575,46 @@ def test_prepare_application_cv_wires_root_cv_and_local_model(
         adapter=ports.adapter,
         publisher=ports.publisher,
     )
+
+
+def test_show_cover_letter_passes_confirmation_and_formats_the_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = Path("data/applications/22/cover_letter.md")
+    markdown = "Hola, equipo de Acme\n\nMe interesa el puesto.\n\nAlba Robles\n"
+    prepare = Mock(return_value=PreparedCoverLetter("22", markdown, path))
+    monkeypatch.setattr(composition, "prepare_cover_letter", lambda: prepare)
+
+    text = composition.show_cover_letter("22", replace_existing=True)
+
+    prepare.assert_called_once_with(PrepareCoverLetter("22", replace_existing=True))
+    assert str(path) in text
+    assert markdown in text
+
+
+@pytest.mark.parametrize(
+    ("error", "reason", "message"),
+    [
+        (CoverLetterProfileError(), "profile_unreadable", "perfil"),
+        (
+            CoverLetterFileError("adapted_cv_unreadable"),
+            "adapted_cv_unreadable",
+            "CV adaptado",
+        ),
+        (
+            CoverLetterFileError("publication_failed"),
+            "publication_failed",
+            "publicar",
+        ),
+    ],
+)
+def test_describe_cover_letter_error_shows_fixed_reason(
+    error: Exception, reason: str, message: str
+) -> None:
+    text = composition.describe_error(error)
+
+    assert text.startswith(f"{reason}:")
+    assert message in text
 
 
 def test_prepare_application_cv_publishes_and_regenerates_local_pair(

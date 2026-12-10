@@ -46,6 +46,12 @@ from job_helper.application.prepare_application_cv import (
     PreparedCv,
     make_prepare_application_cv,
 )
+from job_helper.application.prepare_cover_letter import (
+    CoverLetterProfileError,
+    PrepareCoverLetter,
+    PreparedCoverLetter,
+    make_prepare_cover_letter,
+)
 from job_helper.application.search_offers import (
     FoundOffers,
     SearchOffers,
@@ -69,6 +75,11 @@ from job_helper.infrastructure.ai.ollama_brief_generator import (
     BriefGeneratorError,
     BriefGeneratorSettings,
     OllamaBriefGenerator,
+)
+from job_helper.infrastructure.ai.ollama_cover_letter_generator import (
+    CoverLetterGeneratorError,
+    CoverLetterGeneratorSettings,
+    OllamaCoverLetterGenerator,
 )
 from job_helper.infrastructure.ai.ollama_cv_adapter import (
     CvAdapterError,
@@ -98,6 +109,10 @@ from job_helper.infrastructure.storage.application_brief_store import (
 from job_helper.infrastructure.storage.application_cv_files import (
     ApplicationCvFiles,
     CvPublicationError,
+)
+from job_helper.infrastructure.storage.cover_letter_files import (
+    CoverLetterFileError,
+    CoverLetterFiles,
 )
 from job_helper.infrastructure.storage.criteria_file import (
     CriteriaFileError,
@@ -300,6 +315,20 @@ def prepare_application_cv(
     )
 
 
+def prepare_cover_letter() -> Callable[[PrepareCoverLetter], PreparedCoverLetter]:
+    files = CoverLetterFiles(root=APPLICATION_CV_DIR)
+    return make_prepare_cover_letter(
+        memory=_semantic_memory(),
+        cv_source=CvFile(CV_FILE),
+        profile_source=ProfileFile(PROFILE_FILE),
+        published_cv=files,
+        generator=OllamaCoverLetterGenerator(
+            CoverLetterGeneratorSettings(ollama_url=OLLAMA_URL, model=CHAT_MODEL)
+        ),
+        letters=files,
+    )
+
+
 def list_preparation_offers() -> Callable[
     [ListPreparationOffers], tuple[OfferChoice, ...]
 ]:
@@ -388,7 +417,10 @@ def describe_error(
         | BriefGeneratorError
         | CvFileError
         | CvAdapterError
-        | CvPublicationError,
+        | CvPublicationError
+        | CoverLetterProfileError
+        | CoverLetterGeneratorError
+        | CoverLetterFileError,
     ):
         return f"{error.reason}: {error}"
     return TECHNICAL_ERROR_TEXT
@@ -674,6 +706,20 @@ def show_application_cv(linkedin_id: str) -> ApplicationCvPreview:
     )
 
 
+def show_cover_letter(linkedin_id: str, *, replace_existing: bool = False) -> str:
+    try:
+        prepared = prepare_cover_letter()(
+            PrepareCoverLetter(linkedin_id, replace_existing=replace_existing)
+        )
+    except DomainError as error:
+        if error.code == "cover_letter.draft.replacement_required":
+            raise notebook.CoverLetterReplacementRequired(
+                describe_error(error)
+            ) from error
+        raise
+    return f"Archivo guardado en {prepared.path}\n\n{prepared.markdown}"
+
+
 async def _run_notebook_operation[Result](operation: Callable[[], Result]) -> Result:
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(_NOTEBOOK_EXECUTOR, operation)
@@ -751,6 +797,9 @@ def show_prepare_application_interface() -> notebook.VBox:
         ),
         show_cv=lambda linkedin_id: _run_notebook_operation(
             partial(show_application_cv, linkedin_id)
+        ),
+        show_cover_letter=lambda linkedin_id, replace_existing: _run_notebook_operation(
+            partial(show_cover_letter, linkedin_id, replace_existing=replace_existing)
         ),
         describe_error=describe_error,
     )

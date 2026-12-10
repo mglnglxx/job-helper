@@ -5,10 +5,10 @@ Ayuda personal para buscar trabajo. Da una lista diaria con las 5 ofertas de Lin
 El repositorio contiene el paquete `job_helper` con sus capas, las plantillas del perfil, los criterios y el CV maestro, los tests y las herramientas de calidad.
 
 - Dominio: la oferta y sus estados (vista, rechazada o solicitada), los criterios, el filtro de exclusión y la deduplicación por ID de LinkedIn, que descartan ofertas antes de puntuarlas, y la puntuación de cada oferta. También el presupuesto diario de búsquedas, ofertas abiertas y perfiles visitados, las reglas del freno de emergencia, el plan de las búsquedas a partir de los criterios y los términos del stack que salen del perfil. Calcula además las pausas humanas (el retardo inicial de una ejecución, la pausa entre pasos y el tiempo de lectura de un texto) y el plan de escritura humana de un texto. Fija el plazo de 30 días de las ofertas en la memoria semántica. Define las etapas, los siguientes pasos y los recordatorios de las solicitudes, su resumen de los últimos 7 días y las reglas de la hoja de preparación.
-- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria, `mark_offer` marca una oferta como vista, rechazada o solicitada y da de alta la solicitada en el seguimiento, `forget_old_offers` olvida las ofertas antiguas de la memoria semántica, `update_application_stage` actualiza una solicitud a partir de un correo o una nota, `prepare_application_brief` prepara su hoja, `build_application_board` arma el tablero del seguimiento y `prepare_application_cv` adapta el CV a la oferta elegida.
+- Aplicación: `start_run` abre cada ejecución y escribe su log, `search_offers` busca ofertas en LinkedIn y las abre, `build_daily_shortlist` arma la lista diaria, `mark_offer` marca una oferta como vista, rechazada o solicitada y da de alta la solicitada en el seguimiento, `forget_old_offers` olvida las ofertas antiguas de la memoria semántica, `update_application_stage` actualiza una solicitud a partir de un correo o una nota, `prepare_application_brief` prepara su hoja, `build_application_board` arma el tablero del seguimiento, `prepare_application_cv` adapta el CV a la oferta elegida y `prepare_cover_letter` prepara su borrador de carta.
 - `infrastructure/browser/`: la sesión de Chrome por CDP, el modo «primer login», el adaptador que espera las pausas, la lectura de las señales de freno en una página, el adaptador que busca en LinkedIn y abre ofertas, el lector de las tarjetas de resultados, el lector del detalle de una oferta y `ChromePdfPrinter`, que imprime el CV en PDF.
-- `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, los almacenes del estado de las ofertas, del seguimiento y de las hojas de preparación, y los ficheros del bloqueo y de los logs. `CvFile` lee el maestro y `ApplicationCvFiles` publica el HTML y el PDF.
-- `infrastructure/ai/`: la memoria semántica con Mem0, Qdrant embebido y Ollama, el clasificador de etapas, el generador de hojas de preparación y `OllamaCvAdapter`, que adapta y comprueba el CV con Ollama.
+- `infrastructure/storage/`: el cargador de `criteria.yaml`, el lector de `profile.md`, los almacenes del estado de las ofertas, del seguimiento y de las hojas de preparación, y los ficheros del bloqueo y de los logs. `CvFile` lee el maestro, `ApplicationCvFiles` publica el HTML y el PDF, y `CoverLetterFiles` lee el CV publicado y guarda la carta.
+- `infrastructure/ai/`: la memoria semántica con Mem0, Qdrant embebido y Ollama, el clasificador de etapas, el generador de hojas de preparación y los adaptadores de Ollama para el CV y la carta.
 - `presentation/cv_html.py` genera el HTML y la vista previa del CV.
 - `shared/`: el tipo de error, que usan el dominio y el cargador.
 
@@ -52,7 +52,7 @@ El presupuesto diario acota cada límite a un tope fijo: 3 búsquedas para `max_
 
 ### CV maestro
 
-Para generar un CV adaptado, copia [cv.example.md](cv.example.md) a `cv.md` en la raíz y sustituye los datos de ejemplo por los tuyos. Guarda el fichero en UTF-8. Git ignora `cv.md`.
+Para generar un CV adaptado o una carta de presentación, copia [cv.example.md](cv.example.md) a `cv.md` en la raíz y sustituye los datos de ejemplo por los tuyos. Guarda el fichero en UTF-8. Git ignora `cv.md`.
 
 ```sh
 cp cv.example.md cv.md
@@ -226,8 +226,8 @@ uv run jupyter lab
 Abre el fichero del flujo que quieras usar en el explorador de JupyterLab.
 
 - `notebooks/daily_shortlist.ipynb`. Pulsa «Buscar ofertas» para ejecutar la [lista diaria](#lista-diaria). El desplegable muestra el título y la empresa de las ofertas de la última búsqueda correcta. Una búsqueda correcta lo sustituye, incluso si devuelve una lista vacía. Si falla la búsqueda, aparece el error y las últimas ofertas siguen disponibles en el desplegable. Elige una y pulsa «Rechazar» o «Marcar como solicitada». El botón «Olvidar ofertas antiguas» muestra cuántas ofertas se han retirado de la [memoria semántica](#memoria-semántica).
-- `notebooks/applications.ipynb`. Consulta el tablero y el resumen semanal. Usa «Actualizar etapa» para enviar un correo o una nota sobre la solicitud elegida. [Seguimiento de las solicitudes](#seguimiento-de-las-solicitudes)
-- `notebooks/prepare_application.ipynb`. Elige una oferta para ver su hoja de preparación o generar un CV adaptado. [Preparar candidatura](#preparar-candidatura)
+- `notebooks/applications.ipynb`. Consulta el tablero y el resumen semanal. Pega el texto de un correo o una nota y pulsa «Actualizar etapa» para actualizar la solicitud elegida. [Seguimiento de las solicitudes](#seguimiento-de-las-solicitudes)
+- `notebooks/prepare_application.ipynb`. Elige una oferta para ver su hoja de preparación o generar un CV adaptado o una carta de presentación. [Preparar candidatura](#preparar-candidatura)
 
 Ejecuta las tres celdas de cada notebook en orden. La primera importa de `job_helper.composition`. La segunda sitúa el kernel en la raíz y comprueba el perfil, los criterios, Ollama y sus dos modelos. En el notebook de preparación comprueba además que `cv.md` se pueda leer y tenga el formato esperado. La tercera celda muestra la interfaz. Si el aviso se refiere a `cv.md`, puedes seguir usando la hoja de preparación.
 
@@ -239,11 +239,15 @@ Los resultados y los errores de cada acción aparecen debajo de su botón. El bo
 
 ### Preparar candidatura
 
-En `prepare_application.ipynb`, elige una oferta guardada en la memoria semántica por su título y empresa y pulsa «CV adaptado». El notebook comprueba que la oferta siga en la memoria al pulsar el botón. Pulsa «Ver hoja de preparación» para preparar la primera llamada con la empresa. [Hoja de preparación](#hoja-de-preparación)
+En `prepare_application.ipynb`, elige por título y empresa una oferta guardada en la memoria semántica. Pulsa «Ver hoja de preparación» para preparar la primera llamada con la empresa. [Hoja de preparación](#hoja-de-preparación)
+
+#### CV adaptado
+
+Pulsa «CV adaptado». El notebook comprueba que la oferta siga en la memoria al pulsar el botón.
 
 Al terminar, el notebook muestra la vista previa HTML y la ruta del PDF. Los archivos quedan en `data/applications/<linkedin_id>/cv.html` y `data/applications/<linkedin_id>/cv.pdf`. Si editas el [CV maestro](#cv-maestro), vuelve a pulsar «CV adaptado» para sustituir ambos archivos juntos.
 
-Para retirar el resultado, detén job-helper y borra `cv.html` y `cv.pdf` del directorio de esa oferta. Si queda el directorio temporal `data/applications/.cv-<linkedin_id>/`, bórralo. Retira también los subdirectorios temporales `.cv-*` que hayan quedado dentro del directorio de la oferta tras una publicación antigua.
+Para retirar el resultado, detén job-helper y borra `cv.html` y `cv.pdf` del directorio de esa oferta. Si queda el directorio temporal `data/applications/.cv-<linkedin_id>/` y contiene `pair/cover_letter.md`, [recupera la carta](#carta-de-presentación) antes de borrar el temporal. Retira también los subdirectorios temporales `.cv-*` que hayan quedado dentro del directorio de la oferta tras una publicación antigua.
 
 Si hay un fallo, el resultado muestra un motivo fijo.
 
@@ -251,9 +255,25 @@ Si hay un fallo, el resultado muestra un motivo fijo.
 - `application_cv.linkedin_id.offer_not_in_memory` si la oferta ya no está en la memoria, `application_cv.linkedin_id.invalid_offer_id` si el ID no consta solo de dígitos ASCII, o `memory_failed` si falla la consulta.
 - `invalid_config`, `ollama_unavailable` o `model_not_found` si falla la configuración, la conexión con Ollama o la disponibilidad del modelo.
 - `invalid_response` o `application_cv.selection.invalid_response` si la adaptación o su comprobación no se validan.
-- `publication_failed` si falla la impresión con Chrome o cualquier otro paso previo a publicar. El directorio de la oferta queda como estaba.
+- `publication_failed` si falla la preparación o publicación del par, incluida la impresión con Chrome. El CV anterior se conserva si el intercambio queda sin hacer o se revierte. Si falla el traslado de la carta y el intercambio no puede revertirse, el HTML y el PDF nuevos quedan publicados y la carta editada permanece en el temporal.
 
-`cleanup_pending` avisa de que quedan temporales pendientes de retirar. Si el aviso aparece con la vista previa, el par nuevo ya está guardado. También puede acompañar a `publication_failed`. Job-helper vuelve a intentar la limpieza la próxima vez que generes el CV de esa oferta.
+`cleanup_pending` avisa de que queda un temporal pendiente de retirar. Si el aviso aparece con la vista previa, el par nuevo ya está guardado. También puede acompañar a `publication_failed`. La próxima vez que generes el CV de esa oferta, job-helper intentará recuperar primero la carta si está en el temporal y después retirar ese directorio.
+
+#### Carta de presentación
+
+Pulsa «Carta de presentación». El notebook comprueba que la oferta siga en la memoria. Ollama genera el borrador en tu ordenador a partir de la oferta, el perfil y el CV adaptado de esa oferta. Si falta `cv.html`, usa el CV maestro. La firma siempre sale del maestro.
+
+El texto y la ruta aparecen debajo del botón. Abre `data/applications/<linkedin_id>/cover_letter.md` en tu editor para revisarlo y corregirlo. Tú envías la carta.
+
+Si ya hay una carta, pulsa «Reemplazar carta» para confirmar que quieres sustituirla. Cambiar de oferta cancela la confirmación. Si falla el reemplazo, se conserva la carta guardada. Puedes generar el CV y la carta en cualquier orden. Regenerar uno conserva los archivos del otro.
+
+Si el traslado de la carta falla o se interrumpe al regenerar el CV, el borrador puede quedar en `data/applications/.cv-<linkedin_id>/pair/cover_letter.md`. Con la misma oferta seleccionada, pulsa «Carta de presentación» para que job-helper devuelva el archivo a su ruta habitual. Si lo recupera, el botón pasa a «Reemplazar carta». Pulsa ese botón solo si quieres sustituir el borrador recuperado.
+
+Si el borrador sigue en el temporal, puedes recuperarlo a mano aunque la oferta haya salido de la memoria. Detén job-helper y mueve el borrador a su ruta habitual cuando esté libre. Si hay otra carta en esa ruta, revisa ambas versiones, deja la que quieras usar en la ruta habitual y guarda la otra fuera de `data/applications/`.
+
+Para borrar la carta, recupérala primero si sigue en el temporal. Después, detén job-helper y elimina el `cover_letter.md` de la oferta.
+
+Si falla la generación, el notebook muestra el motivo. `cover_letter.linkedin_id.offer_not_in_memory` indica que la oferta ya salió de la memoria. `adapted_cv_unreadable` indica un fallo al leer el CV adaptado, obtener el bloqueo de los archivos o recuperar la carta antes de leer el HTML. `ollama_unavailable` indica que Ollama no responde y `model_not_found` que falta el modelo. `invalid_response` indica que la respuesta incumple el esquema y `cover_letter.draft.invalid_cover_letter` que la carta incumple las reglas de validación. `publication_failed` indica un fallo al comprobar si hay una carta guardada o al guardar la nueva.
 
 ### Guardar los notebooks limpios
 
