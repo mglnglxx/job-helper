@@ -23,14 +23,12 @@ REQUEST = CoverLetterRequest(
     "I documented the product for the account team.",
 )
 RESPONSE = {
-    "language": "en",
-    "greeting": "Dear Studio Bruma team",
-    "paragraphs": [
-        "I documented the product for the account team.",
-        "I built 7 reports with the design engineers.",
-        "I can talk about this work with your team.",
-    ],
+    "opening": "I documented the product for the account team.",
+    "evidence": "I built 7 reports with the design engineers.",
+    "how_i_work": "I designed and coded the reports in the same team.",
+    "closing": "I can talk about this work with your team on a call.",
 }
+PARAGRAPHS = tuple(RESPONSE.values())
 
 
 def test_sends_offer_and_sources_to_the_required_model_with_a_closed_schema():
@@ -40,37 +38,46 @@ def test_sends_offer_and_sources_to_the_required_model_with_a_closed_schema():
         REQUEST
     )
 
-    assert draft == CoverLetterDraft(
-        RESPONSE["language"], RESPONSE["greeting"], tuple(RESPONSE["paragraphs"])
-    )
+    assert draft == CoverLetterDraft("en", "Dear Studio Bruma team", PARAGRAPHS)
     chat.assert_called_once()
     request = chat.call_args.kwargs
     assert request["model"] == "qwen3:4b-instruct"
     schema = request["format"]
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
-    assert set(schema["required"]) == {"language", "greeting", "paragraphs"}
+    assert schema["required"] == ["opening", "evidence", "how_i_work", "closing"]
     assert set(schema["properties"]) == set(schema["required"])
-    assert set(schema["properties"]["language"]["enum"]) == {"es", "en"}
-    assert schema["properties"]["greeting"]["type"] == "string"
-    paragraphs = schema["properties"]["paragraphs"]
-    assert (paragraphs["minItems"], paragraphs["maxItems"]) == (3, 4)
-    assert paragraphs["items"]["type"] == "string"
+    for field in schema["properties"].values():
+        assert field["type"] == "string"
+        assert 0 < field["minLength"] < field["maxLength"] <= 700
     system, user = request["messages"]
     assert (system["role"], user["role"]) == ("system", "user")
     assert json.loads(user["content"]) == {
+        "language": "en",
         "offer": {
             "title": REQUEST.title,
             "company": REQUEST.company,
             "description": REQUEST.description,
         },
-        "greetings": {
-            "es": "Hola, equipo de Studio Bruma",
-            "en": "Dear Studio Bruma team",
-        },
         "cv": REQUEST.cv,
         "profile": REQUEST.profile,
     }
+
+
+def test_uses_the_requested_language_greeting_and_one_line_paragraphs():
+    response = RESPONSE | {"evidence": "Hice 7 informes\ncon el equipo de diseño."}
+    chat = Mock(return_value={"message": {"content": json.dumps(response)}})
+
+    draft = OllamaCoverLetterGenerator(SETTINGS, chat=chat).generate_cover_letter(
+        replace(REQUEST, language="es")
+    )
+
+    assert draft.language == "es"
+    assert draft.greeting == "Hola, equipo de Studio Bruma"
+    assert draft.paragraphs[1] == "Hice 7 informes con el equipo de diseño."
+    assert (
+        json.loads(chat.call_args.kwargs["messages"][1]["content"])["language"] == "es"
+    )
 
 
 def test_prompt_requests_factual_prose_and_leaves_veto_examples_to_validation():
@@ -83,20 +90,18 @@ def test_prompt_requests_factual_prose_and_leaves_veto_examples_to_validation():
         chat.call_args.kwargs["messages"][0]["content"].casefold().split()
     )
     for requirement in (
-        "language of the job offer",
-        "exact greeting",
+        "language given as language",
+        "one paragraph of plain prose on a single line",
         "250-word limit",
-        "three or four body paragraphs",
-        "two sentences, name the role and company",
+        "opening: two sentences. name the role and company",
         "closest concrete evidence",
-        "two or three sentences, link two requirements",
+        "evidence: two or three sentences. link two requirements",
         "separate facts",
         "figure for each fact",
-        "one or two sentences, connect design and coding in the same team",
+        "how_i_work: one or two sentences. connect design and coding in the same team",
         "product, tech stack or stage",
-        "one or two sentences, mention the work arrangement and city",
+        "closing: one or two sentences. mention the work arrangement and city",
         "suggest a call",
-        "for three paragraphs, combine",
         "offer, cv or profile",
         "first person and active voice",
         "one idea per sentence",
@@ -156,13 +161,12 @@ def test_sends_detected_issues_in_the_retry_request():
     "content",
     [
         "texto sin JSON",
-        '{"greeting": "Dear Studio Bruma team"}',
+        '{"opening": "I documented the product for the account team."}',
         json.dumps(RESPONSE | {"signature": "Nombre ficticio"}),
-        json.dumps(RESPONSE | {"language": "fr"}),
-        json.dumps(RESPONSE | {"greeting": 123}),
-        json.dumps(RESPONSE | {"paragraphs": ["First.", "Second."]}),
-        json.dumps(RESPONSE | {"paragraphs": ["First.", "Second.", 7]}),
-        json.dumps(RESPONSE).replace('"language":', '"language": "en", "language":'),
+        json.dumps(RESPONSE | {"greeting": "Dear Studio Bruma team"}),
+        json.dumps(RESPONSE | {"closing": 7}),
+        json.dumps([*PARAGRAPHS]),
+        json.dumps(RESPONSE).replace('"opening":', '"opening": "Uno.", "opening":'),
     ],
 )
 def test_rejects_an_invalid_response_with_a_fixed_reason(content):

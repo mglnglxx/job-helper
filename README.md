@@ -261,7 +261,7 @@ Si hay un fallo, el resultado muestra un motivo fijo.
 
 #### Carta de presentación
 
-Pulsa «Carta de presentación». El notebook comprueba que la oferta siga en la memoria. Ollama genera el borrador en tu ordenador a partir de la oferta, el perfil y el CV adaptado de esa oferta. Si falta `cv.html`, usa el CV maestro. La firma siempre sale del maestro.
+Pulsa «Carta de presentación». El notebook comprueba que la oferta siga en la memoria. Ollama genera el borrador en tu ordenador a partir de la oferta, el perfil y el CV adaptado de esa oferta. Si falta `cv.html`, usa el CV maestro. La carta sale en el idioma de la oferta, español o inglés, y en inglés si job-helper no lo identifica. La firma siempre sale del maestro.
 
 El texto y la ruta aparecen debajo del botón. Abre `data/applications/<linkedin_id>/cover_letter.md` en tu editor para revisarlo y corregirlo. Tú envías la carta.
 

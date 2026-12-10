@@ -179,6 +179,7 @@ class CoverLetterRequest:
     profile: str
     cv: str
     corrections: tuple[str, ...] = ()
+    language: CvLanguage = "en"
 
 
 class CoverLetterGenerator(Protocol):

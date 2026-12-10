@@ -36,6 +36,7 @@ _FORBIDDEN_EXPRESSIONS = re.compile(
     r"thank\s+you\s+for\s+your\s+consideration)\b",
     re.IGNORECASE,
 )
+_SPANISH_INFORMAL_ADDRESS = re.compile(r"\b(?:tú|tus?|contigo|ti)\b", re.IGNORECASE)
 _ENGLISH_FIRST_PERSON = re.compile(
     r"(?:^|[.!?]\s+)\s*I(?:['’][a-z]+)?\s+[a-z]", re.MULTILINE
 )
@@ -245,7 +246,7 @@ def master_cv_letter_context(master: MasterCv) -> str:
     return redact_cover_letter_source("\n".join(filter(None, lines)))
 
 
-def _detect_offer_language(text: str) -> CvLanguage | None:
+def detect_offer_language(text: str) -> CvLanguage | None:
     normalized = unicodedata.normalize("NFC", text)
     words = frozenset(_WORD.findall(normalized.casefold()))
     spanish = len(words & _SPANISH_OFFER_WORDS)
@@ -321,7 +322,7 @@ def validate_cover_letter(
     letter_without_list_markers = (
         f"{draft.greeting}\n{body_without_list_markers}\n{signature}"
     )
-    offer_language = _detect_offer_language(offer)
+    offer_language = detect_offer_language(offer)
     has_prose, body_language = _assess_body_language(body_without_list_markers)
     languages_match = (
         body_language in (None, language)
@@ -340,14 +341,17 @@ def validate_cover_letter(
         )
     ):
         fail("cover_letter.draft", "invalid_cover_letter")
-    return _style_corrections(body)
+    return _style_corrections(body, language)
 
 
-def _style_corrections(body: str) -> tuple[str, ...]:
+def _style_corrections(body: str, language: CvLanguage) -> tuple[str, ...]:
     normalized = unicodedata.normalize("NFC", body)
+    informal = (
+        _SPANISH_INFORMAL_ADDRESS.finditer(normalized) if language == "es" else ()
+    )
     expressions = (
         " ".join(match.group().split())
-        for match in _FORBIDDEN_EXPRESSIONS.finditer(normalized)
+        for match in (*_FORBIDDEN_EXPRESSIONS.finditer(normalized), *informal)
     )
     structural_issues = (
         reason

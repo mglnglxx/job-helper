@@ -13,6 +13,7 @@ from job_helper.application.ports import (
 )
 from job_helper.domain.application_cv import is_valid_cv_offer_id
 from job_helper.domain.cover_letter import (
+    detect_offer_language,
     master_cv_letter_context,
     redact_cover_letter_source,
     render_cover_letter,
@@ -76,15 +77,21 @@ def make_prepare_cover_letter(
             else redact_cover_letter_source(adapted)
         )
         profile = _read_profile(profile_source)
+        offer_text = f"{offer.title}\n{offer.description}"
         request = CoverLetterRequest(
-            offer.title, offer.company, offer.description, profile, cv
+            offer.title,
+            offer.company,
+            offer.description,
+            profile,
+            cv,
+            language=detect_offer_language(offer_text) or "en",
         )
         for _ in range(2):
             draft = generator.generate_cover_letter(request)
             corrections = validate_cover_letter(
                 draft,
                 company=offer.company,
-                offer=f"{offer.title}\n{offer.description}",
+                offer=offer_text,
                 cv=cv,
                 profile=profile,
                 signature=master.name,

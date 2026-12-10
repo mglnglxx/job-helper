@@ -444,3 +444,22 @@ def test_requests_confirmation_if_first_letter_arrives_during_generation(
     path = tmp_path / "data/applications/123/cover_letter.md"
     assert path.read_text(encoding="utf-8") == PREVIOUS
     ports["generator"].generate_cover_letter.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "offer,draft,language",
+    [
+        (OFFER, VALID_DRAFT, "es"),
+        (ENGLISH_OFFER, ENGLISH_DRAFT, "en"),
+        (UNDETERMINED_OFFER, ENGLISH_DRAFT, "en"),
+    ],
+    ids=["spanish-offer", "english-offer-with-spanish-profile", "undetermined-offer"],
+)
+def test_asks_for_the_letter_in_the_offer_language(ports, offer, draft, language):
+    ports["memory"].find_offer.return_value = offer
+    ports["generator"].generate_cover_letter.return_value = draft
+
+    make_prepare_cover_letter(**ports)(PrepareCoverLetter(offer.linkedin_id))
+
+    request = ports["generator"].generate_cover_letter.call_args.args[0]
+    assert request.language == language

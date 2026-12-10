@@ -417,3 +417,29 @@ def test_identifies_an_english_mirrored_contrast_with_a_contraction():
     corrections = validate(draft, offer=ENGLISH_OFFER)
 
     assert any("contrast" in correction.casefold() for correction in corrections)
+
+
+@pytest.mark.parametrize("informal", ["tu equipo", "Tus productos", "contigo", "tú"])
+def test_names_informal_address_in_a_spanish_letter(informal):
+    draft = replace(
+        DRAFT,
+        paragraphs=(*PARAGRAPHS[:2], f"Puedo contarles el proyecto a {informal}."),
+    )
+
+    assert [correction.casefold() for correction in validate(draft)] == [
+        informal.split()[0].casefold()
+    ]
+
+
+def test_keeps_the_english_word_tu_out_of_informal_address_checks():
+    draft = CoverLetterDraft(
+        "en",
+        "Dear Estudio Bruma team",
+        (
+            "I prepared the catalog for the TU Delft research team.",
+            "I prepared the catalog and shared it with our design team.",
+            "I can talk about this work with your team.",
+        ),
+    )
+
+    assert validate(draft, offer=ENGLISH_OFFER) == ()
