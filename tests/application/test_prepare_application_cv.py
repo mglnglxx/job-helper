@@ -465,6 +465,19 @@ def test_rejects_missing_language_before_verification(ports):
     ports.publisher.publish_cv.assert_not_called()
 
 
+def test_publishes_an_omitted_position_with_its_first_master_achievements(ports):
+    respond(ports, selection(experience=[role(1, point(1), point(0))]))
+
+    prepare(ports)
+
+    [publication] = ports.publisher.publish_cv.call_args_list
+    first, second = publication.args[1].experience
+    assert first == replace(
+        MASTER.experience[0], achievements=MASTER.experience[0].achievements[:2]
+    )
+    assert second.achievements == tuple(reversed(MASTER.experience[1].achievements))
+
+
 @pytest.mark.parametrize(
     "selected_headline",
     [
@@ -503,9 +516,6 @@ def test_publishes_original_headline_when_its_sources_do_not_match(
         pytest.param({"skills": [skill(0, 1), skill(0, 1)]}, id="habilidad-repetida"),
         pytest.param({"skills": [skill(2, 0)]}, id="categoria-inexistente"),
         pytest.param({"skills": [skill(1, 2)]}, id="habilidad-fuera-de-categoria"),
-        pytest.param(
-            {"experience": [role(0, point(0), point(1))]}, id="puesto-ausente"
-        ),
         pytest.param(
             {"experience": [role(0, point(0), point(1)), role(0, point(2), point(3))]},
             id="puesto-repetido",
