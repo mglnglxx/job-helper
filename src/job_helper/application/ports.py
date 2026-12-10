@@ -15,6 +15,7 @@ from job_helper.domain.application_cv import (
     MasterCv,
 )
 from job_helper.domain.application_tracking import StageReading, TrackedApplication
+from job_helper.domain.cover_letter import CoverLetterDraft
 from job_helper.domain.emergency_stop import EmergencyDetection, EmergencyLock
 from job_helper.domain.human_typing import Keystroke
 from job_helper.domain.job_offer import JobOffer
@@ -150,6 +151,34 @@ class PublishedCv:
 
 class CvPublisher(Protocol):
     def publish_cv(self, linkedin_id: str, cv: AdaptedCv) -> PublishedCv: ...
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CoverLetterRequest:
+    title: str
+    company: str
+    description: str
+    profile: str
+    cv: str
+    corrections: tuple[str, ...] = ()
+
+
+class CoverLetterGenerator(Protocol):
+    def generate_cover_letter(
+        self, request: CoverLetterRequest
+    ) -> CoverLetterDraft: ...
+
+
+class PublishedCvSource(Protocol):
+    def read_published_cv(self, linkedin_id: str) -> str | None: ...
+
+
+class CoverLetterStore(Protocol):
+    def has_cover_letter(self, linkedin_id: str) -> bool: ...
+
+    def publish_cover_letter(
+        self, linkedin_id: str, markdown: str, *, replace_existing: bool
+    ) -> Path: ...
 
 
 class RunLogWriter(Protocol):

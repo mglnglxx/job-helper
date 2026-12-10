@@ -10,6 +10,7 @@ from job_helper.infrastructure.storage.application_cv_files import (
     ApplicationCvFiles,
     CvPublicationError,
 )
+from job_helper.infrastructure.storage.cover_letter_files import CoverLetterFiles
 from job_helper.shared.errors import DomainError
 
 CV = AdaptedCv(
@@ -33,14 +34,247 @@ CV = AdaptedCv(
 
 PREVIOUS_HTML = "<h1>CV anterior</h1>"
 PREVIOUS_PDF = b"%PDF-prueba anterior"
-NEW_HTML = "<h1>CV nuevo</h1>"
+NEW_HTML = "<p>CV nuevo</p>"
 NEW_PDF = b"%PDF-prueba nuevo"
+EDITED_LETTER = "Carta con una edición manual.\n".encode()
 
 
 def read_pair(directory):
     if not directory.exists():
         return None
     return (directory / "cv.html").read_bytes(), (directory / "cv.pdf").read_bytes()
+
+
+def publish_previous_application(root):
+    render = Mock(side_effect=(PREVIOUS_HTML, NEW_HTML))
+    pdf_contents = iter((PREVIOUS_PDF, NEW_PDF))
+    print_pdf = Mock(
+        side_effect=lambda _, pdf, _profile: pdf.write_bytes(next(pdf_contents))
+    )
+    files = ApplicationCvFiles(root=root, render_html=render, print_pdf=print_pdf)
+    files.publish_cv("123", CV)
+    letter = CoverLetterFiles(root=root).publish_cover_letter(
+        "123", "Carta de prueba.\n", replace_existing=False
+    )
+    letter.write_bytes(EDITED_LETTER)
+    return files, letter
+
+
+@pytest.mark.parametrize("letter_first", [False, True])
+def test_cv_and_letter_can_be_created_in_both_orders_and_cv_keeps_edits(
+    tmp_path, letter_first
+):
+    root = tmp_path / "data" / "applications"
+    render = Mock(side_effect=[PREVIOUS_HTML, NEW_HTML])
+    pdf_contents = iter((PREVIOUS_PDF, NEW_PDF))
+    print_pdf = Mock(
+        side_effect=lambda _, pdf, _profile: pdf.write_bytes(next(pdf_contents))
+    )
+    files = ApplicationCvFiles(root=root, render_html=render, print_pdf=print_pdf)
+    letters = CoverLetterFiles(root=root)
+    if letter_first:
+        letter = letters.publish_cover_letter(
+            "123", "Carta de prueba.\n", replace_existing=False
+        )
+        files.publish_cv("123", CV)
+    else:
+        files.publish_cv("123", CV)
+        letter = letters.publish_cover_letter(
+            "123", "Carta de prueba.\n", replace_existing=False
+        )
+    assert letter.read_text(encoding="utf-8") == "Carta de prueba.\n"
+    assert read_pair(letter.parent) == (PREVIOUS_HTML.encode(), PREVIOUS_PDF)
+    letter.write_bytes(EDITED_LETTER)
+
+    files.publish_cv("123", CV)
+
+    assert read_pair(letter.parent) == (NEW_HTML.encode(), NEW_PDF)
+    assert letter.read_bytes() == EDITED_LETTER
+
+
+def test_cleanup_failure_leaves_only_the_edited_letter_at_the_canonical_path(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "data" / "applications"
+    files, letter = publish_previous_application(root)
+    original_inode = letter.stat().st_ino
+    stage = root / ".cv-123"
+    remove = shutil.rmtree
+
+    def fail_removing_stage(path, *args, **kwargs):
+        if path == stage:
+            raise PermissionError("Fallo ficticio de limpieza")
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", fail_removing_stage)
+
+    published = files.publish_cv("123", CV)
+
+    assert published.cleanup_pending
+    assert read_pair(letter.parent) == (NEW_HTML.encode(), NEW_PDF)
+    assert read_pair(stage / "pair") == (PREVIOUS_HTML.encode(), PREVIOUS_PDF)
+    assert letter.read_bytes() == EDITED_LETTER
+    assert letter.stat().st_ino == original_inode
+    assert letter.stat().st_nlink == 1
+    assert set(root.rglob(letter.name)) == {letter}
+
+    updated = "Carta de reemplazo.\n"
+    letters = CoverLetterFiles(root=root)
+    assert letters.publish_cover_letter("123", updated, replace_existing=True) == letter
+    assert letter.read_text(encoding="utf-8") == updated
+    assert set(root.rglob(letter.name)) == {letter}
+    assert letter.stat().st_nlink == 1
+
+    letter.unlink()
+
+    assert stage.is_dir()
+    assert not list(root.rglob(letter.name))
+    assert not letters.has_cover_letter("123")
+    assert read_pair(letter.parent) == (NEW_HTML.encode(), NEW_PDF)
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_move_failure_rolls_back_or_leaves_the_edited_letter_recoverable(
+    tmp_path, monkeypatch, rollback_fails
+):
+    root = tmp_path / "data" / "applications"
+    files, letter = publish_previous_application(root)
+    original_inode = letter.stat().st_ino
+    stage = root / ".cv-123"
+    staged_letter = stage / "pair" / letter.name
+    move = application_cv_files._move_cover_letter
+    swap = application_cv_files._swap_directories
+
+    def fail_rollback(source, target):
+        if swaps.call_count == 2 and rollback_fails:
+            raise OSError("Fallo ficticio de reversión")
+        return swap(source, target)
+
+    swaps = Mock(side_effect=fail_rollback)
+    failed_move = Mock(side_effect=OSError("Fallo ficticio de traslado"))
+    monkeypatch.setattr(application_cv_files, "_swap_directories", swaps)
+    monkeypatch.setattr(application_cv_files, "_move_cover_letter", failed_move)
+
+    with pytest.raises(CvPublicationError) as error:
+        files.publish_cv("123", CV)
+
+    assert error.value.reason == "publication_failed"
+    assert error.value.cleanup_pending is rollback_fails
+    assert swaps.call_count == 2
+    failed_move.assert_called_once_with(staged_letter, letter)
+    if rollback_fails:
+        assert read_pair(letter.parent) == (NEW_HTML.encode(), NEW_PDF)
+        assert read_pair(stage / "pair") == (PREVIOUS_HTML.encode(), PREVIOUS_PDF)
+        assert set(root.rglob(letter.name)) == {staged_letter}
+        assert staged_letter.read_bytes() == EDITED_LETTER
+        assert staged_letter.stat().st_ino == original_inode
+
+        with pytest.raises(CvPublicationError) as retry:
+            files.publish_cv("123", CV)
+
+        assert retry.value.reason == "publication_failed"
+        assert retry.value.cleanup_pending
+        assert swaps.call_count == 2
+        assert read_pair(letter.parent) == (NEW_HTML.encode(), NEW_PDF)
+        assert read_pair(stage / "pair") == (PREVIOUS_HTML.encode(), PREVIOUS_PDF)
+        assert staged_letter.read_bytes() == EDITED_LETTER
+        monkeypatch.setattr(application_cv_files, "_move_cover_letter", move)
+        assert CoverLetterFiles(root=root).has_cover_letter("123")
+    else:
+        assert read_pair(letter.parent) == (PREVIOUS_HTML.encode(), PREVIOUS_PDF)
+        assert not stage.exists()
+
+    assert set(root.rglob(letter.name)) == {letter}
+    assert letter.read_bytes() == EDITED_LETTER
+    assert letter.stat().st_ino == original_inode
+
+
+def test_move_preserves_a_letter_appearing_at_destination_during_the_transfer(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "data" / "applications"
+    files, letter = publish_previous_application(root)
+    stage_pair = root / ".cv-123" / "pair"
+    staged_letter = stage_pair / letter.name
+    new_letter = b"Otra carta de prueba.\n"
+    move = application_cv_files._move_cover_letter
+
+    def create_letter_before_move(source, target):
+        target.write_bytes(new_letter)
+        move(source, target)
+
+    monkeypatch.setattr(
+        application_cv_files, "_move_cover_letter", create_letter_before_move
+    )
+
+    with pytest.raises(CvPublicationError) as error:
+        files.publish_cv("123", CV)
+
+    assert error.value.reason == "publication_failed"
+    assert error.value.cleanup_pending
+    assert read_pair(letter.parent) == (NEW_HTML.encode(), NEW_PDF)
+    assert read_pair(stage_pair) == (PREVIOUS_HTML.encode(), PREVIOUS_PDF)
+    assert letter.read_bytes() == new_letter
+    assert staged_letter.read_bytes() == EDITED_LETTER
+
+
+@pytest.mark.parametrize("next_operation", ["replacement", "read_cv", "regenerate_cv"])
+def test_next_operation_recovers_letter_after_move_interruption(
+    tmp_path, monkeypatch, next_operation
+):
+    root = tmp_path / "data" / "applications"
+    files, letter = publish_previous_application(root)
+    original_inode = letter.stat().st_ino
+    stage = root / ".cv-123"
+    staged_letter = stage / "pair" / letter.name
+    move = application_cv_files._move_cover_letter
+    monkeypatch.setattr(
+        application_cv_files, "_move_cover_letter", Mock(side_effect=KeyboardInterrupt)
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        files.publish_cv("123", CV)
+
+    assert read_pair(letter.parent) == (NEW_HTML.encode(), NEW_PDF)
+    assert set(root.rglob(letter.name)) == {staged_letter}
+    assert staged_letter.read_bytes() == EDITED_LETTER
+    assert staged_letter.stat().st_ino == original_inode
+
+    monkeypatch.setattr(application_cv_files, "_move_cover_letter", move)
+    letters = CoverLetterFiles(root=root)
+    expected_pair = (NEW_HTML.encode(), NEW_PDF)
+
+    if next_operation == "replacement":
+        with pytest.raises(DomainError) as error:
+            letters.publish_cover_letter("123", "Reemplazo.\n", replace_existing=False)
+
+        assert error.value.code == "cover_letter.draft.replacement_required"
+    elif next_operation == "read_cv":
+        assert letters.read_published_cv("123") == "CV nuevo"
+    else:
+        html = "<p>CV regenerado</p>"
+        pdf = b"%PDF-prueba regenerado"
+
+        def render_after_recovery(_cv):
+            assert letter.read_bytes() == EDITED_LETTER
+            assert not staged_letter.exists()
+            return html
+
+        regeneration = ApplicationCvFiles(
+            root=root,
+            render_html=render_after_recovery,
+            print_pdf=Mock(
+                side_effect=lambda _, output, _profile: output.write_bytes(pdf)
+            ),
+        ).publish_cv("123", CV)
+        assert not regeneration.cleanup_pending
+        assert not stage.exists()
+        expected_pair = (html.encode(), pdf)
+
+    assert read_pair(letter.parent) == expected_pair
+    assert set(root.rglob(letter.name)) == {letter}
+    assert letter.read_bytes() == EDITED_LETTER
+    assert letter.stat().st_ino == original_inode
 
 
 @pytest.mark.parametrize("offer_id", ["", "..", "../123", "/123", "123/456", "１２３"])

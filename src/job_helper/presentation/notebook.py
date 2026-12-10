@@ -8,13 +8,18 @@ from ipywidgets import HTML, Button, Dropdown, Layout, Output, Textarea, VBox
 OfferOptions = tuple[tuple[str, str], ...]
 ErrorMessage = Callable[[Exception], str]
 NO_PREPARATION_OFFERS = "No hay ofertas disponibles para preparar."
+COVER_LETTER_LABEL = "Carta de presentación"
 
 
 class HtmlResult(Protocol):
     def _repr_html_(self) -> str: ...
 
 
-ActionResult = str | HtmlResult
+class CoverLetterReplacementRequired(Exception):
+    pass
+
+
+ActionResult = str | HtmlResult | None
 Action = Callable[[], Awaitable[ActionResult]]
 
 
@@ -38,7 +43,7 @@ def _action(
             result = await operation
             if isinstance(result, str):
                 output.append_stdout(result)
-            else:
+            elif result is not None:
                 output.append_display_data(result)
         except Exception as error:  # noqa: BLE001
             output.append_stdout(describe_error(error))
@@ -177,12 +182,15 @@ def make_prepare_application_interface(
     read_options: Callable[[], Awaitable[OfferOptions]],
     show_brief: Callable[[str], Awaitable[HtmlResult]],
     show_cv: Callable[[str], Awaitable[HtmlResult]],
+    show_cover_letter: Callable[[str, bool], Awaitable[str]],
     describe_error: ErrorMessage,
 ) -> VBox:
     selector = _offer_selector("Oferta")
+    selection_revision = 0
+    replacement_pending = False
 
     def capture(
-        action: Callable[[str], Awaitable[HtmlResult]],
+        action: Callable[[str], Awaitable[ActionResult]],
     ) -> Awaitable[ActionResult]:
         selection_message = (
             "Selecciona una oferta." if selector.options else NO_PREPARATION_OFFERS
@@ -194,6 +202,46 @@ def make_prepare_application_interface(
     )
     cv_controls = _action("CV adaptado", lambda: capture(show_cv), describe_error)
 
+    def reset_replacement() -> None:
+        nonlocal replacement_pending
+        replacement_pending = False
+        letter_button.description = COVER_LETTER_LABEL
+
+    def selection_changed(_: object) -> None:
+        nonlocal selection_revision
+        selection_revision += 1
+        reset_replacement()
+        letter_output.outputs = ()
+
+    def capture_cover_letter() -> Awaitable[ActionResult]:
+        revision = selection_revision
+        replace_existing = replacement_pending
+        reset_replacement()
+        operation = capture(
+            lambda linkedin_id: show_cover_letter(linkedin_id, replace_existing)
+        )
+
+        async def show_selected_letter() -> ActionResult:
+            nonlocal replacement_pending
+            try:
+                result = await operation
+            except Exception as error:
+                if revision != selection_revision:
+                    return None
+                if not isinstance(error, CoverLetterReplacementRequired):
+                    raise
+                replacement_pending = True
+                letter_button.description = "Reemplazar carta"
+                return str(error)
+            return result if revision == selection_revision else None
+
+        return show_selected_letter()
+
+    letter_button, letter_output = _action(
+        COVER_LETTER_LABEL, capture_cover_letter, describe_error
+    )
+    selector.observe(selection_changed, names="value")
+
     async def load_options() -> None:
         try:
             options = await read_options()
@@ -204,4 +252,13 @@ def make_prepare_application_interface(
             brief_output.append_stdout(describe_error(error))
 
     _schedule(load_options())
-    return VBox((selector, brief_button, brief_output, *cv_controls))
+    return VBox(
+        (
+            selector,
+            brief_button,
+            brief_output,
+            *cv_controls,
+            letter_button,
+            letter_output,
+        )
+    )

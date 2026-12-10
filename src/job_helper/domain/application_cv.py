@@ -140,7 +140,7 @@ def cv_point_key(text: str) -> str:
     )
 
 
-def _digit_quantities(text: str) -> Counter[tuple[str, str, str]]:
+def digit_quantities(text: str) -> Counter[tuple[str, str, str]]:
     return Counter(
         (
             match["number"].translate(_NORMALIZE_QUANTITY_SPACES),
@@ -158,7 +158,7 @@ def _resolve_point(source: str, text: str | None) -> CvVerificationFragment:
         not isinstance(text, str)
         or not text.strip()
         or len(text.splitlines()) != 1
-        or _digit_quantities(text) - _digit_quantities(source)
+        or digit_quantities(text) - digit_quantities(source)
     ):
         fail("application_cv.selection", "invalid_response")
     return CvVerificationFragment(text.strip(), source)

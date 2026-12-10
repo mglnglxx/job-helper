@@ -1,4 +1,5 @@
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +23,7 @@ from job_helper.application.build_daily_shortlist import (
 from job_helper.application.forget_old_offers import ForgetOldOffers, ForgottenOffers
 from job_helper.application.list_preparation_offers import ListPreparationOffers
 from job_helper.application.mark_offer import MarkedOffer, MarkOffer
-from job_helper.application.ports import OfferChoice
+from job_helper.application.ports import OfferChoice, RememberedOffer
 from job_helper.application.prepare_application_brief import (
     PrepareApplicationBrief,
     PreparedBrief,
@@ -39,9 +40,13 @@ from job_helper.domain.application_tracking import ApplicationStage, NextStep
 from job_helper.domain.job_offer import JobOffer, Modality
 from job_helper.domain.offer_scoring import OfferScore
 from job_helper.domain.offer_state import OfferStatus
-from job_helper.infrastructure.ai import ollama_cv_adapter
+from job_helper.infrastructure.ai import (
+    ollama_cover_letter_generator,
+    ollama_cv_adapter,
+)
 from job_helper.infrastructure.ai.ollama_cv_adapter import CvAdapterError
 from job_helper.infrastructure.storage.application_cv_files import CvPublicationError
+from job_helper.infrastructure.storage.cover_letter_files import CoverLetterFiles
 from job_helper.infrastructure.storage.cv_file import CvFileError
 from job_helper.presentation.notebook import (
     make_applications_interface,
@@ -348,7 +353,7 @@ def test_show_brief_uses_selected_offer(monkeypatch):
     )
     monkeypatch.setattr(composition, "list_preparation_offers", lambda: read_choices)
     monkeypatch.setattr(composition, "prepare_application_brief", lambda: prepare)
-    selector, button, output, _, cv_output = (
+    selector, button, output, _, cv_output, *_ = (
         composition.show_prepare_application_interface().children
     )
 
@@ -401,7 +406,7 @@ def test_show_cv_uses_selected_offer_and_its_own_output(
     monkeypatch.setattr(composition, "list_preparation_offers", lambda: read_choices)
     monkeypatch.setattr(composition, "prepare_application_cv", lambda: prepare)
     monkeypatch.setattr(composition, "prepare_application_brief", lambda: brief)
-    selector, _, brief_output, button, output = (
+    selector, _, brief_output, button, output, *_ = (
         composition.show_prepare_application_interface().children
     )
 
@@ -454,10 +459,11 @@ def test_cv_replaces_preview_with_a_fixed_error(failure, reason, message):
             failure,
         ]
     )
-    selector, _, brief_output, button, output = make_prepare_application_interface(
+    selector, _, brief_output, button, output, *_ = make_prepare_application_interface(
         read_options=AsyncMock(return_value=(("Analista · Acme", "22"),)),
         show_brief=AsyncMock(),
         show_cv=show_cv,
+        show_cover_letter=AsyncMock(),
         describe_error=composition.describe_error,
     ).children
     selector.value = "22"
@@ -495,7 +501,7 @@ def test_cv_checks_memory_again_when_the_selected_offer_expires(monkeypatch, tmp
     monkeypatch.setattr(composition, "list_preparation_offers", lambda: read_choices)
     monkeypatch.setattr(composition, "_semantic_memory", lambda: memory)
     monkeypatch.setattr(ollama_cv_adapter, "make_local_ollama_chat", lambda _: chat)
-    selector, _, brief_output, button, output = (
+    selector, _, brief_output, button, output, *_ = (
         composition.show_prepare_application_interface().children
     )
     selector.value = "22"
@@ -510,11 +516,250 @@ def test_cv_checks_memory_again_when_the_selected_offer_expires(monkeypatch, tmp
     assert not (tmp_path / "data").exists()
 
 
+@pytest.fixture
+def cover_letter_workspace(tmp_path, monkeypatch):
+    example_cv = Path(__file__).resolve().parents[2] / "cv.example.md"
+    (tmp_path / "cv.md").write_text(
+        example_cv.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (tmp_path / "profile.md").write_text(
+        "Trabajé en diseño y código dentro del equipo de producto.", encoding="utf-8"
+    )
+    monkeypatch.chdir(tmp_path)
+    second_offer = RememberedOffer(
+        "22",
+        "Desarrolladora Python",
+        "Acme",
+        "https://example.test/22",
+        "Buscamos a una persona que desarrolle la API de pedidos.",
+    )
+    first_offer = replace(
+        second_offer,
+        linkedin_id="11",
+        company="Estudio Bruma",
+        url="https://example.test/11",
+    )
+    offers = {"11": first_offer, "22": second_offer}
+    memory = Mock()
+    memory.list_offers.return_value = tuple(
+        OfferChoice(item.linkedin_id, item.title, item.company)
+        for item in offers.values()
+    )
+    memory.find_offer.side_effect = offers.get
+    monkeypatch.setattr(composition, "_semantic_memory", lambda: memory)
+
+    draft = {
+        "language": "es",
+        "greeting": "Hola, equipo de Acme",
+        "paragraphs": [
+            "Me interesa el puesto de desarrolladora en Acme. Desarrollé la API de pedidos.",
+            "Automaticé los informes semanales de incidencias. Migré los informes a PostgreSQL.",
+            "Colaboré con diseño en el equipo de producto. Podemos hablar del puesto en una llamada.",
+        ],
+    }
+    chat = Mock(return_value={"message": {"content": json.dumps(draft)}})
+    connect = Mock(return_value=chat)
+    monkeypatch.setattr(
+        ollama_cover_letter_generator, "make_local_ollama_chat", connect
+    )
+    return memory, connect, chat, draft
+
+
+def test_cover_letter_button_saves_and_displays_the_selected_offer_draft(
+    cover_letter_workspace, tmp_path
+):
+    memory, connect, chat, draft = cover_letter_workspace
+    selector, _, brief_output, _, cv_output, button, output = (
+        composition.show_prepare_application_interface().children
+    )
+    assert button.description == "Carta de presentación"
+    labels = {linkedin_id: label for label, linkedin_id in selector.options}
+    assert labels.keys() == {"11", "22"}
+    assert "Estudio Bruma" in labels["11"]
+    assert "Acme" in labels["22"]
+    assert all("Desarrolladora Python" in label for label in labels.values())
+    assert selector.value is None
+    chat.assert_not_called()
+
+    selector.value = "22"
+    button.click()
+
+    memory.find_offer.assert_called_once_with("22")
+    assert memory.mock_calls == [call.list_offers(), call.find_offer("22")]
+    connect.assert_called_once_with("http://127.0.0.1:11434")
+    chat.assert_called_once()
+    request = chat.call_args.kwargs
+    assert request["model"] == "qwen3:4b-instruct"
+    assert request["format"]["type"] == "object"
+    sources = json.loads(request["messages"][1]["content"])
+    assert sources["offer"]["company"] == "Acme"
+    assert "API de pedidos" in sources["offer"]["description"]
+    assert "diseño y código" in sources["profile"]
+    assert "API para consultar pedidos" in sources["cv"]
+    assert "alba.robles@example.com" not in sources["cv"]
+
+    path = Path("data/applications/22/cover_letter.md")
+    markdown = (tmp_path / path).read_text(encoding="utf-8")
+    greeting, *paragraphs, signature = markdown.strip().split("\n\n")
+    assert greeting == "Hola, equipo de Acme"
+    assert len(paragraphs) == 3
+    assert all(paragraph in markdown for paragraph in draft["paragraphs"])
+    assert len(markdown.split()) <= 250
+    assert signature == "Alba Robles Martín"
+    assert not (tmp_path / "data/applications/11").exists()
+    assert output.outputs[0]["output_type"] == "stream"
+    assert str(path) in printed(output)
+    assert markdown in printed(output)
+    assert brief_output.outputs == cv_output.outputs == ()
+    assert not button.disabled
+
+
+def test_cover_letter_replacement_confirmation_is_reset_on_selection_change(
+    cover_letter_workspace,
+):
+    _, _, chat, _ = cover_letter_workspace
+    files = CoverLetterFiles(root=Path("data/applications"))
+    notes = "Cambios en el editor local.\n"
+    other_notes = "Borrador de otra oferta.\n"
+    path = files.publish_cover_letter("22", notes, replace_existing=False)
+    other_path = files.publish_cover_letter("11", other_notes, replace_existing=False)
+    interface = composition.show_prepare_application_interface()
+    selector, *_, button, output = interface.children
+    selector.value = "22"
+
+    button.click()
+
+    assert button.description == "Reemplazar carta"
+    assert "reemplazo" in printed(output)
+    assert path.read_text(encoding="utf-8") == notes
+    chat.assert_not_called()
+
+    selector.value = "11"
+
+    assert button.description == "Carta de presentación"
+    assert output.outputs == ()
+    button.click()
+    assert button.description == "Reemplazar carta"
+    assert other_path.read_text(encoding="utf-8") == other_notes
+    chat.assert_not_called()
+
+    selector.value = "22"
+    button.click()
+    assert button.description == "Reemplazar carta"
+    assert path.read_text(encoding="utf-8") == notes
+    chat.assert_not_called()
+
+    button.click()
+
+    chat.assert_called_once()
+    assert button.description == "Carta de presentación"
+    markdown = path.read_text(encoding="utf-8")
+    assert "Hola, equipo de Acme" in markdown
+    assert notes not in markdown
+    assert other_path.read_text(encoding="utf-8") == other_notes
+
+
+def test_cover_letter_offers_confirmation_if_another_process_publishes_first(
+    cover_letter_workspace,
+):
+    _, _, chat, _ = cover_letter_workspace
+    files = CoverLetterFiles(root=Path("data/applications"))
+    notes = "Borrador publicado durante la generación.\n"
+
+    def publish_during_generation(**_request):
+        files.publish_cover_letter("22", notes, replace_existing=False)
+        return chat.return_value
+
+    chat.side_effect = publish_during_generation
+    interface = composition.show_prepare_application_interface()
+    selector, *_, button, output = interface.children
+    selector.value = "22"
+
+    button.click()
+
+    path = Path("data/applications/22/cover_letter.md")
+    assert path.read_text(encoding="utf-8") == notes
+    assert button.description == "Reemplazar carta"
+    assert "reemplazo" in printed(output)
+
+    chat.side_effect = None
+    button.click()
+
+    assert chat.call_count == 2
+    assert "Hola, equipo de Acme" in path.read_text(encoding="utf-8")
+    assert str(path) in printed(output)
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason", "message"),
+    [
+        ("expired_offer", "cover_letter.linkedin_id.offer_not_in_memory", "memoria"),
+        ("offline", "ollama_unavailable", "Ollama"),
+        ("missing_model", "model_not_found", "modelo"),
+        ("invalid_schema", "invalid_response", "inválida"),
+        ("invalid_draft", "cover_letter.draft.invalid_cover_letter", "inválida"),
+    ],
+)
+def test_cover_letter_button_shows_fixed_errors_without_saving(
+    cover_letter_workspace, failure, reason, message
+):
+    memory, _, chat, draft = cover_letter_workspace
+    private_marker = "TEXTO FICTICIO PRIVADO"
+    interface = composition.show_prepare_application_interface()
+    selector, *_, button, output = interface.children
+    selector.value = "22"
+    if failure == "expired_offer":
+        memory.find_offer.side_effect = None
+        memory.find_offer.return_value = None
+    elif failure in {"offline", "missing_model"}:
+        error = OSError(private_marker)
+        error.status_code = 404 if failure == "missing_model" else 503
+        chat.side_effect = error
+    elif failure == "invalid_schema":
+        chat.return_value = {"message": {"content": private_marker}}
+    else:
+        draft["greeting"] = private_marker
+        chat.return_value = {"message": {"content": json.dumps(draft)}}
+
+    button.click()
+
+    assert printed(output).startswith(f"{reason}:")
+    assert message in printed(output)
+    assert private_marker not in printed(output)
+    assert not Path("data/applications/22/cover_letter.md").exists()
+    assert chat.call_count == (0 if failure == "expired_offer" else 1)
+    assert button.description == "Carta de presentación"
+    assert not button.disabled
+
+
+def test_failed_confirmed_replacement_preserves_the_edited_letter(
+    cover_letter_workspace,
+):
+    _, _, chat, _ = cover_letter_workspace
+    notes = "Cambios en el editor local.\n"
+    files = CoverLetterFiles(root=Path("data/applications"))
+    path = files.publish_cover_letter("22", notes, replace_existing=False)
+    interface = composition.show_prepare_application_interface()
+    selector, *_, button, output = interface.children
+    selector.value = "22"
+    button.click()
+    assert button.description == "Reemplazar carta"
+    chat.side_effect = OSError("Fallo ficticio de Ollama")
+
+    button.click()
+
+    assert printed(output).startswith("ollama_unavailable:")
+    assert path.read_text(encoding="utf-8") == notes
+    assert button.description == "Carta de presentación"
+    assert not button.disabled
+
+
 def test_actions_require_a_selection():
     options = (("Analista · Acme", "11"),)
     error = composition.describe_error
     reject, apply, update, show = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
     show_cv = AsyncMock()
+    show_letter = AsyncMock()
     _, _, _, reject_button, reject_output, apply_button, apply_output, *_ = (
         make_daily_shortlist_interface(
             search=AsyncMock(),
@@ -531,22 +776,30 @@ def test_actions_require_a_selection():
         update=update,
         describe_error=error,
     ).children
-    _, show_button, show_output, cv_button, cv_output = (
+    _, show_button, show_output, cv_button, cv_output, letter_button, letter_output = (
         make_prepare_application_interface(
             read_options=AsyncMock(return_value=options),
             show_brief=show,
             show_cv=show_cv,
+            show_cover_letter=show_letter,
             describe_error=error,
         ).children
     )
-    empty_selector, empty_button, empty_output, empty_cv_button, empty_cv_output = (
-        make_prepare_application_interface(
-            read_options=AsyncMock(return_value=()),
-            show_brief=show,
-            show_cv=show_cv,
-            describe_error=error,
-        ).children
-    )
+    (
+        empty_selector,
+        empty_button,
+        empty_output,
+        empty_cv_button,
+        empty_cv_output,
+        empty_letter_button,
+        empty_letter_output,
+    ) = make_prepare_application_interface(
+        read_options=AsyncMock(return_value=()),
+        show_brief=show,
+        show_cv=show_cv,
+        show_cover_letter=show_letter,
+        describe_error=error,
+    ).children
 
     message.value = "BORRADOR_SINTÉTICO"
     for button in (
@@ -555,18 +808,21 @@ def test_actions_require_a_selection():
         update_button,
         show_button,
         cv_button,
+        letter_button,
         empty_button,
         empty_cv_button,
+        empty_letter_button,
     ):
         button.click()
 
-    for action in (reject, apply, update, show, show_cv):
+    for action in (reject, apply, update, show, show_cv, show_letter):
         action.assert_not_called()
     assert (
         printed(reject_output)
         == printed(apply_output)
         == printed(show_output)
         == printed(cv_output)
+        == printed(letter_output)
         == "Selecciona una oferta."
     )
     assert printed(update_output) == "Selecciona una solicitud."
@@ -575,6 +831,7 @@ def test_actions_require_a_selection():
     assert (
         printed(empty_output)
         == printed(empty_cv_output)
+        == printed(empty_letter_output)
         == "No hay ofertas disponibles para preparar."
     )
 
