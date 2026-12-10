@@ -8,6 +8,7 @@ Su objetivo es dar cada día, a demanda, las 5 ofertas de LinkedIn que mejor enc
 - [docs/CONSTITUTION.md](docs/CONSTITUTION.md): objetivo, alcance y principios.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): capas, rutas y fronteras.
 - [README.md](README.md): requisitos e instalación.
+- [CONTRIBUTING.md](CONTRIBUTING.md): cómo llevar un cambio de la issue a la pull request.
 
 ## Comandos
 

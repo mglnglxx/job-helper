@@ -314,4 +314,4 @@ PY
 
 ## Licencia
 
-GNU GPL v3. El texto está en [LICENSE](LICENSE).
+GNU GPL v3. El texto está en [LICENSE](LICENSE). [NOTICE](NOTICE) recoge el aviso de copyright y el proyecto original. Para contribuir, sigue [CONTRIBUTING.md](CONTRIBUTING.md).
