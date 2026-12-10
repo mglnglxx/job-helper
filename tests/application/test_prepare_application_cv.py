@@ -90,33 +90,31 @@ def headline(text, section="headline", group_index=None, index=0):
     }
 
 
-def selection(
-    *, first_achievement="Reduje el tiempo de compilación en 20%", **overrides
-):
+def selection(*, first_achievement="Cut build time by 20%", **overrides):
     return {
-        "language": "es",
-        "headline": headline("Desarrolladora backend con Python"),
+        "language": "en",
+        "headline": headline("Python backend developer"),
         "summary": [
-            point(1, "Integración continua"),
-            point(0, "Desarrollo de API con Python"),
+            point(1, "Continuous integration (CI)"),
+            point(0, "Python API development"),
         ],
         "skills": [
-            skill(1, 1, "Integración continua"),
+            skill(1, 1, "Continuous integration (CI)"),
             skill(0, 1),
-            skill(1, 0, "Pruebas automatizadas"),
+            skill(1, 0, "Automated tests"),
         ],
         "experience": [
             role(
                 1,
-                point(1, "Documenté el proceso de despliegue"),
-                point(0, "Reduje el tiempo de compilación en 35%"),
+                point(1, "Documented the deploy process"),
+                point(0, "Cut build time by 35%"),
             ),
             role(
                 0,
-                point(3, "Documenté el proceso de despliegue"),
-                point(1, "Desarrollé una API para consultar pedidos"),
+                point(3, "Documented the deploy process"),
+                point(1, "Built an API to look up orders"),
                 point(0, first_achievement),
-                point(2, "Migré los informes a PostgreSQL"),
+                point(2, "Moved reports to PostgreSQL"),
             ),
         ],
         **overrides,
@@ -199,28 +197,29 @@ def test_publishes_master_identity_and_valid_selection_in_order(ports):
         MASTER.contact,
         MASTER.education_and_languages,
     )
-    assert adapted.headline == "Desarrolladora backend con Python"
-    assert adapted.summary == ("Integración continua", "Desarrollo de API con Python")
+    assert adapted.headline == "Python backend developer"
+    assert adapted.summary == ("Continuous integration (CI)", "Python API development")
     assert adapted.skills == (
-        CvSkill("Prácticas", "Integración continua"),
+        CvSkill("Prácticas", "Continuous integration (CI)"),
         CvSkill("Herramientas", "PostgreSQL"),
-        CvSkill("Prácticas", "Pruebas automatizadas"),
+        CvSkill("Prácticas", "Automated tests"),
+        CvSkill("Herramientas", "Python"),
     )
     assert adapted.experience == (
         replace(
             MASTER.experience[0],
             achievements=(
-                "Documenté el proceso de despliegue",
-                "Desarrollé una API para consultar pedidos",
-                "Reduje el tiempo de compilación en 20%",
-                "Migré los informes a PostgreSQL",
+                "Documented the deploy process",
+                "Built an API to look up orders",
+                "Cut build time by 20%",
+                "Moved reports to PostgreSQL",
             ),
         ),
         replace(
             MASTER.experience[1],
             achievements=(
-                "Documenté el proceso de despliegue",
-                "Reduje el tiempo de compilación en 35%",
+                "Documented the deploy process",
+                "Cut build time by 35%",
             ),
         ),
     )
@@ -253,7 +252,7 @@ def test_sends_only_offer_and_indexed_source_points_with_closed_schema(ports):
     }
     language = schema["properties"]["language"]
     assert any(
-        set(option.get("enum", [])) == {"es", "en"}
+        set(option.get("enum", [])) == {"en"}
         for option in language.get("anyOf", [language])
     )
     roles = schema["properties"]["experience"]["items"]
@@ -263,7 +262,8 @@ def test_sends_only_offer_and_indexed_source_points_with_closed_schema(ports):
     system, user = request["messages"]
     assert (system["role"], user["role"]) == ("system", "user")
     payload = json.loads(user["content"])
-    assert set(payload) == {"offer", "cv"}
+    assert set(payload) == {"language", "offer", "cv"}
+    assert payload["language"] == "en"
     assert payload["offer"] == {
         "title": OFFER.title,
         "company": OFFER.company,
@@ -290,7 +290,7 @@ def test_sends_only_offer_and_indexed_source_points_with_closed_schema(ports):
 
 
 def test_sends_only_resolved_fragment_pairs_for_verification(ports):
-    selected_headline = headline("Desarrolladora backend con Python | PostgreSQL")
+    selected_headline = headline("Python backend developer | PostgreSQL")
     selected_headline["sources"] += headline("PostgreSQL", "skills", 0, 1)["sources"]
     respond(ports, selection(headline=selected_headline))
 
@@ -314,27 +314,27 @@ def test_sends_only_resolved_fragment_pairs_for_verification(ports):
     assert (system["role"], user["role"]) == ("system", "user")
     payload = json.loads(user["content"])
     assert set(payload) == {"language", "fragments"}
-    assert payload["language"] == "es"
+    assert payload["language"] == "en"
     fragments = payload["fragments"]
     assert all(set(fragment) == {"id", "proposed", "source"} for fragment in fragments)
     assert sorted(fragment["id"] for fragment in fragments) == list(
         range(len(fragments))
     )
     assert [(item["proposed"], item["source"]) for item in fragments] == [
-        ("Desarrolladora backend con Python", MASTER.headline),
-        ("Integración continua", "Continuous integration"),
-        ("Desarrollo de API con Python", "API development with Python"),
-        ("Documenté el proceso de despliegue", "Documented the deployment process"),
+        ("Python backend developer", MASTER.headline),
+        ("Continuous integration (CI)", "Continuous integration"),
+        ("Python API development", "API development with Python"),
+        ("Documented the deploy process", "Documented the deployment process"),
         (
-            "Desarrollé una API para consultar pedidos",
+            "Built an API to look up orders",
             "Developed an API to look up orders",
         ),
-        ("Reduje el tiempo de compilación en 20%", "Reduced build time by 20%"),
-        ("Migré los informes a PostgreSQL", "Migrated reports to PostgreSQL"),
-        ("Documenté el proceso de despliegue", "Documented the deployment process"),
-        ("Reduje el tiempo de compilación en 35%", "Reduced build time by 35%"),
-        ("Integración continua", "Continuous integration"),
-        ("Pruebas automatizadas", "Automated testing"),
+        ("Cut build time by 20%", "Reduced build time by 20%"),
+        ("Moved reports to PostgreSQL", "Migrated reports to PostgreSQL"),
+        ("Documented the deploy process", "Documented the deployment process"),
+        ("Cut build time by 35%", "Reduced build time by 35%"),
+        ("Continuous integration (CI)", "Continuous integration"),
+        ("Automated tests", "Automated testing"),
     ]
     position = MASTER.experience[0]
     for data in (
@@ -466,11 +466,34 @@ def test_rejects_missing_language_before_verification(ports):
 
 
 @pytest.mark.parametrize(
+    "selected_headline",
+    [
+        pytest.param(headline("Python", "skills", 0, 2), id="indice-inexistente"),
+        pytest.param(headline("Python", "skills", None, 0), id="sin-categoria"),
+        pytest.param(headline("Python", "summary", 0, 0), id="grupo-en-resumen"),
+        pytest.param(
+            headline("Python backend developer | PostgreSQL"), id="menos-fuentes"
+        ),
+    ],
+)
+def test_publishes_original_headline_when_its_sources_do_not_match(
+    ports, selected_headline
+):
+    respond(ports, selection(headline=selected_headline))
+
+    prepare(ports)
+
+    _, verification = ports.chat.call_args_list
+    payload = json.loads(verification.kwargs["messages"][1]["content"])
+    assert MASTER.headline not in [item["source"] for item in payload["fragments"]]
+    assert ports.publisher.publish_cv.call_args.args[1].headline == MASTER.headline
+
+
+@pytest.mark.parametrize(
     "overrides",
     [
         pytest.param({"name": "Identidad inventada"}, id="campo-ajeno"),
         pytest.param({"summary": []}, id="resumen-vacio"),
-        pytest.param({"skills": []}, id="habilidades-vacias"),
         pytest.param({"experience": []}, id="experiencia-vacia"),
         pytest.param({"summary": [point(True)]}, id="indice-booleano"),
         pytest.param({"summary": [point(-1)]}, id="indice-negativo"),
@@ -516,9 +539,6 @@ def test_rejects_missing_language_before_verification(ports):
             {"headline": headline("Lideré 15 personas")}, id="cifra-de-la-oferta"
         ),
         pytest.param(
-            {"headline": headline("Python", "skills", 0, 2)}, id="referencia-de-titular"
-        ),
-        pytest.param(
             {"summary": [point(0, "Desarrollo de API con Python durante 4 años")]},
             id="cifra-de-anos-ajena-al-resumen",
         ),
@@ -546,7 +566,7 @@ def test_invalid_selection_never_reaches_publisher(ports, overrides):
 @pytest.mark.parametrize(
     "rewrite",
     [
-        "Reduje el tiempo de compilación en 35%",
+        "Cut build time by 35%",
         "Reduje el tiempo de compilación en 12%",
         "Reduje el tiempo de compilación en 20 minutos",
         "Reduje el tiempo de compilación en +20%",
@@ -600,7 +620,156 @@ def test_rejects_unsupported_claims_reported_by_verifier(
     selected = (
         selection(**overrides) if overrides else selection(first_achievement=rewrite)
     )
-    respond(ports, selected, verify_pair("es", source, rewrite, claims_supported=False))
+    respond(ports, selected, verify_pair("en", source, rewrite, claims_supported=False))
+
+    with pytest.raises(CvAdapterError) as raised:
+        prepare(ports)
+
+    assert raised.value.reason == "invalid_response"
+    assert ports.chat.call_count == 2
+    ports.publisher.publish_cv.assert_not_called()
+
+
+def test_publishes_original_skills_when_rewrites_repeat_their_categories(ports):
+    ports.cv_source.read_cv.return_value = replace(
+        MASTER,
+        skills=(
+            CvSkillCategory("Diseño", ("Figma",)),
+            CvSkillCategory("Front-end", ("TypeScript",)),
+            CvSkillCategory("IA", ("MCP",)),
+        ),
+    )
+    summary = "Python API development"
+    respond(
+        ports,
+        selection(
+            headline=None,
+            summary=[point(0, summary)],
+            skills=[
+                skill(
+                    2,
+                    0,
+                    "IA | LLMs | API de Claude | MCP | Aprendizaje de Python, LangGraph, RAG y agentes",
+                ),
+                skill(
+                    0,
+                    0,
+                    "Diseño | Figma | UX y UI | Sistemas de diseño | Prototipado | Investigación de usuarios | Pruebas de usabilidad",
+                ),
+                skill(1, 0, "Front-end | React | TypeScript | Tailwind"),
+            ],
+            experience=[role(0, point(0), point(1)), role(1, point(0), point(1))],
+        ),
+    )
+
+    prepare(ports)
+
+    _, verification = ports.chat.call_args_list
+    payload = json.loads(verification.kwargs["messages"][1]["content"])
+    assert [(item["source"], item["proposed"]) for item in payload["fragments"]] == [
+        (MASTER.summary[0], summary)
+    ]
+    [publication] = ports.publisher.publish_cv.call_args_list
+    assert publication.args[1].skills == (
+        CvSkill("IA", "MCP"),
+        CvSkill("Diseño", "Figma"),
+        CvSkill("Front-end", "TypeScript"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "proposed", "published"),
+    [
+        pytest.param(
+            "Diseño y prototipado",
+            "Diseño | prototipado",
+            "Diseño y prototipado",
+            id="barra-separadora-con-igual-numero-de-elementos",
+        ),
+        pytest.param("Figma", "Figma, prototipado", "Figma", id="lista-con-coma"),
+        pytest.param("Figma", "Figma y prototipado", "Figma", id="lista-con-y"),
+        pytest.param("Figma", "Figma and prototyping", "Figma", id="lista-con-and"),
+        pytest.param(
+            "Design and prototyping",
+            "Diseño, prototipado",
+            "Diseño, prototipado",
+            id="lista-traducida-del-mismo-tamano",
+        ),
+        pytest.param(
+            "Revisé 50.752 archivos",
+            "Procesé 50,752 archivos",
+            "Procesé 50,752 archivos",
+            id="coma-entre-digitos",
+        ),
+        pytest.param(
+            "Integraciones",
+            "Integración Claude|MCP",
+            "Integración Claude|MCP",
+            id="barra-sin-espacios",
+        ),
+    ],
+)
+def test_validates_skill_rewrite_delimiters_and_cardinality(
+    ports, source, proposed, published
+):
+    category = "Herramientas"
+    ports.cv_source.read_cv.return_value = replace(
+        MASTER, skills=(CvSkillCategory(category, (source,)),)
+    )
+    respond(ports, selection(skills=[skill(0, 0, proposed)]))
+
+    prepare(ports)
+
+    _, verification = ports.chat.call_args_list
+    payload = json.loads(verification.kwargs["messages"][1]["content"])
+    rewrites = [(item["source"], item["proposed"]) for item in payload["fragments"]]
+    assert ((source, proposed) in rewrites) == (published == proposed)
+    [publication] = ports.publisher.publish_cv.call_args_list
+    assert publication.args[1].skills == (CvSkill(category, published),)
+
+
+@pytest.mark.parametrize("rejection", ["claims_supported", "language_ok"])
+def test_restores_only_the_skill_rejected_by_verifier(ports, rejection):
+    def verify(payload):
+        return {
+            "checks": [
+                check(
+                    fragment["id"],
+                    **{rejection: fragment["source"] != "Automated testing"},
+                )
+                for fragment in reversed(payload["fragments"])
+            ]
+        }
+
+    respond(ports, selection(), verify)
+
+    prepare(ports)
+
+    assert ports.chat.call_count == 2
+    [publication] = ports.publisher.publish_cv.call_args_list
+    assert publication.args[1].skills == (
+        CvSkill("Prácticas", "Continuous integration (CI)"),
+        CvSkill("Herramientas", "PostgreSQL"),
+        CvSkill("Prácticas", "Automated testing"),
+        CvSkill("Herramientas", "Python"),
+    )
+
+
+def test_does_not_publish_when_verifier_rejects_a_skill_and_summary(ports):
+    rejected = {"Automated tests", "Python API development"}
+
+    def verify(payload):
+        return {
+            "checks": [
+                check(
+                    fragment["id"],
+                    claims_supported=fragment["proposed"] not in rejected,
+                )
+                for fragment in payload["fragments"]
+            ]
+        }
+
+    respond(ports, selection(), verify)
 
     with pytest.raises(CvAdapterError) as raised:
         prepare(ports)
@@ -625,26 +794,10 @@ def use_offer_language(ports, language, source):
         pytest.param(
             (
                 "es",
-                "Automated weekly incident reports",
-                "Automaticé los informes semanales de incidencias",
-            ),
-            id="en-es-regresion",
-        ),
-        pytest.param(
-            (
-                "en",
                 "Automaticé los informes semanales de incidencias",
                 "Automated weekly incident reports",
             ),
-            id="es-en-regresion",
-        ),
-        pytest.param(
-            (
-                "es",
-                "Calibrated rain gauges before fieldwork",
-                "Calibré los pluviómetros antes del trabajo de campo",
-            ),
-            id="en-es-pluviometros",
+            id="oferta-es-regresion",
         ),
         pytest.param(
             (
@@ -652,14 +805,14 @@ def use_offer_language(ports, language, source):
                 "Catalogué manuscritos iluminados para el archivo",
                 "Catalogued illuminated manuscripts for the archive",
             ),
-            id="es-en-manuscritos",
+            id="oferta-en-manuscritos",
         ),
     ]
 )
 def offer_language(request, ports):
     language, source, translation = request.param
     use_offer_language(ports, language, source)
-    return language, source, translation
+    return source, translation
 
 
 def localized_selection(language, summary_text):
@@ -712,7 +865,7 @@ def test_publishes_exact_copy_without_sending_it_to_verification(ports):
 
 
 def test_accepts_grounded_english_rewrite(ports):
-    source = "Pruebas automatizadas"
+    source = "Automated tests"
     translation = "Automated testing"
     use_offer_language(ports, "en", source)
     respond(
@@ -727,12 +880,14 @@ def test_accepts_grounded_english_rewrite(ports):
     assert ports.publisher.publish_cv.call_args.args[1].summary == (translation,)
 
 
-def test_faithful_translation_is_published_in_offer_language(ports, offer_language):
-    language, source, translation = offer_language
+def test_faithful_english_translation_is_published_for_any_offer_language(
+    ports, offer_language
+):
+    source, translation = offer_language
     respond(
         ports,
-        localized_selection(language, translation),
-        verify_pair(language, source, translation),
+        selection(summary=[point(0, translation)]),
+        verify_pair("en", source, translation),
     )
 
     prepare(ports)
@@ -750,15 +905,9 @@ def test_faithful_translation_is_published_in_offer_language(ports, offer_langua
     [
         pytest.param(
             "es",
-            "Worked with 200+ clients on 50,752 orders",
             "Trabajé con más de 200 clientes en 50.752 pedidos",
-            id="spanish-thousands-point",
-        ),
-        pytest.param(
-            "es",
-            "Worked with 200+ clients on 50,752 orders",
-            "Trabajé con 200 o más clientes en 50 752 pedidos",
-            id="spanish-thousands-space",
+            "Worked with over 200 clients on 50,752 orders",
+            id="spanish-offer-thousands-point",
         ),
         pytest.param(
             "en",
@@ -781,7 +930,7 @@ def test_publishes_translation_with_localized_numbers(
     respond(
         ports,
         localized_selection(language, translation),
-        verify_pair(language, source, translation),
+        verify_pair("en", source, translation),
     )
 
     prepare(ports)
@@ -794,18 +943,18 @@ def test_publishes_translation_with_localized_numbers(
     "translation",
     [
         pytest.param(
-            "Trabajé con más de 300 clientes en 50.752 pedidos", id="changed-count"
+            "Worked with over 300 clients on 50,752 orders", id="changed-count"
         ),
         pytest.param(
-            "Trabajé con más de 200 clientes en 50.753 pedidos", id="changed-thousands"
+            "Worked with over 200 clients on 50,753 orders", id="changed-thousands"
         ),
         pytest.param(
-            "Trabajé con más de 200 clientes en 50.75 pedidos", id="incomplete-group"
+            "Worked with over 200 clients on 50,75 orders", id="incomplete-group"
         ),
     ],
 )
 def test_rejects_changed_localized_numbers_before_verification(ports, translation):
-    use_offer_language(ports, "es", "Worked with 200+ clients on 50,752 orders")
+    use_offer_language(ports, "es", "Trabajé con más de 200 clientes en 50.752 pedidos")
     respond(ports, localized_selection("es", translation))
 
     with pytest.raises(DomainError) as raised:
@@ -825,12 +974,12 @@ def test_rejects_changed_localized_numbers_before_verification(ports, translatio
     ],
 )
 def test_reformulation_in_other_language_is_not_published(ports, offer_language, edit):
-    language, source, _ = offer_language
+    source, _ = offer_language
     rewrite = edit(source)
     respond(
         ports,
-        localized_selection(language, rewrite),
-        verify_pair(language, source, rewrite, language_ok=False),
+        selection(summary=[point(0, rewrite)]),
+        verify_pair("en", source, rewrite, language_ok=False),
     )
 
     with pytest.raises(CvAdapterError) as raised:
@@ -858,7 +1007,6 @@ def test_publishes_exact_copies_without_calling_verifier(
 ):
     use_offer_language(ports, language, source)
     selected = selection(
-        language=language,
         headline=None,
         summary=[point(0, proposed)],
         skills=[skill(0, 0)],
@@ -901,10 +1049,13 @@ def test_publishes_exact_copies_without_calling_verifier(
     ],
 )
 def test_rejects_incomplete_or_invalid_verification(ports, modify):
+    reject_skill = verify_pair(
+        "en", "Automated testing", "Automated tests", claims_supported=False
+    )
     respond(
         ports,
         selection(),
-        lambda payload: {"checks": modify(approve(payload)["checks"])},
+        lambda payload: {"checks": modify(reject_skill(payload)["checks"])},
     )
 
     with pytest.raises(CvAdapterError) as raised:

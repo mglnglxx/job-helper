@@ -7,6 +7,7 @@ from typing import Literal, Protocol
 from job_helper.application.run_log import RunLog
 from job_helper.domain.application_brief import ApplicationBrief, BriefContent
 from job_helper.domain.application_cv import (
+    CV_ADAPTATION_LANGUAGE,
     AdaptedCv,
     CvLanguage,
     CvSelection,
@@ -128,6 +129,7 @@ class CvAdaptationRequest:
     summary: tuple[str, ...]
     achievements: tuple[tuple[str, ...], ...]
     skills: tuple[CvSkillCategory, ...]
+    language: Literal["en"] = field(default=CV_ADAPTATION_LANGUAGE, init=False)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -136,10 +138,26 @@ class CvVerificationRequest:
     fragments: tuple[CvVerificationFragment, ...]
 
 
+_CV_ADAPTER_MESSAGES = {
+    "invalid_config": "La configuración de Ollama para el CV es inválida.",
+    "ollama_unavailable": "Ollama no está disponible.",
+    "model_not_found": "Falta el modelo de Ollama para adaptar el CV.",
+    "invalid_response": "Ollama devolvió una adaptación de CV inválida.",
+}
+
+
+class CvAdapterError(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(_CV_ADAPTER_MESSAGES[reason])
+        self.reason = reason
+
+
 class CvAdapter(Protocol):
     def adapt_cv(self, request: CvAdaptationRequest) -> CvSelection: ...
 
-    def verify_cv(self, request: CvVerificationRequest) -> None: ...
+    def verify_cv(self, request: CvVerificationRequest) -> frozenset[int]:
+        """Devuelve los identificadores rechazados de una respuesta completa."""
+        ...
 
 
 @dataclass(frozen=True, slots=True, repr=False)
