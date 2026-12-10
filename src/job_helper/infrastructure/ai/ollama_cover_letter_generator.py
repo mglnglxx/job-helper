@@ -51,9 +51,9 @@ Write in first person and active voice, with one idea per sentence. Describe acc
 in the past tense. State the applicant's actions directly and use affirmative statements,
 prose paragraphs and simple punctuation. Omit apologies and justifications. Do not write
 about what the applicant did not do or who they are not. Omit mirrored contrasts, em dashes
-and lists. In Spanish, use standard spelling with accents and address the company as
-ustedes, avoiding voseo. When corrections are present, remove every listed issue from
-the revised letter."""
+and lists. In Spanish, use standard spelling with accents, avoid voseo and address the
+company in the plural ustedes form: «con ustedes», «su equipo», «su empresa».
+When corrections are present, remove every listed issue from the revised letter."""
 
 
 @dataclass(frozen=True, slots=True)
